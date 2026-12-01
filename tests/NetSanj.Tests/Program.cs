@@ -18,7 +18,30 @@ internal static class Program
 
     private static async Task<int> Main()
     {
-        Console.OutputEncoding = Encoding.UTF8;
+        // تنظیم OutputEncoding وقتی خروجی ریدایرکت شده باشد می‌تواند throw کند (نکته‌ی ویندوز CI)
+        try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+        try
+        {
+            return await RunAll();
+        }
+        catch (Exception ex)
+        {
+            // اگر جایی بیرون از Test() ترکید، باز هم گزارش بنویس تا در CI دیده شود
+            Console.WriteLine("FATAL: " + ex);
+            _fails.Add("FATAL: " + ex.GetType().Name + ": " + ex.Message);
+            _report.Results.Add(new TestKit.TestResult
+            {
+                Name = "runner", Status = "fail",
+                Error = ex.GetType().Name + ": " + ex.Message,
+                Detail = ex.StackTrace?.Split('\n').FirstOrDefault()
+            });
+            TestKit.WriteReport(_report);
+            return 1;
+        }
+    }
+
+    private static async Task<int> RunAll()
+    {
         _report.Runtime = ".NET " + Environment.Version;
         _report.Os = Environment.OSVersion.ToString();
         Console.WriteLine("NetSanj tests — .NET " + Environment.Version);
@@ -67,6 +90,7 @@ internal static class Program
             _pass++;
             Console.WriteLine($"  ✓ {name}  ({sw.ElapsedMilliseconds} ms)");
             _report.Results.Add(new TestKit.TestResult { Name = name, Ms = sw.ElapsedMilliseconds });
+            TestKit.WriteReport(_report);
         }
         catch (Exception ex)
         {
@@ -78,6 +102,7 @@ internal static class Program
                 Error = ex.GetType().Name + ": " + ex.Message,
                 Detail = ex.StackTrace?.Split('\n').FirstOrDefault(l => l.Contains("Program.cs"))?.Trim(),
             });
+            TestKit.WriteReport(_report);
         }
     }
 
