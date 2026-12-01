@@ -1,0 +1,217 @@
+namespace NetSanj;
+
+/// <summary>
+/// دوزبانه فارسی/انگلیسی — همه متن‌های نمایشی از اینجا می‌آید.
+/// تغییر زبان فقط نیاز به Lang.IsFa + فراخوانی ApplyLang دارد.
+/// </summary>
+public static class Lang
+{
+    public static bool IsFa { get; set; } = true;
+
+    public static void Set(string lang) => IsFa = lang != "en";
+
+    private static string T(string fa, string en) => IsFa ? fa : en;
+
+    // ───────────── عمومی ─────────────
+    public static string AppName => T("نت‌سنج", "NetSanj");
+    public static string AppTagline => T("پایش کیفیت اتصال", "Connection quality monitor");
+
+    public static string CheckNow => T("بررسی فوری", "Check now");
+    public static string StopMonitor => T("توقف پایش", "Stop monitoring");
+    public static string StartMonitor => T("شروع پایش", "Start monitoring");
+
+    // ───────────── تب‌ها ─────────────
+    public static string TabIntl => T("بین‌الملل", "International");
+    public static string TabDomestic => T("داخلی", "Domestic");
+    public static string TabVpn => T("فیلترشکن", "VPN / Proxy");
+    public static string TabAlarm => T("آلارم و تاریخچه", "Alarm & History");
+    public static string TabSettings => T("تنظیمات", "Settings");
+
+    // ───────────── وضعیت کلی ─────────────
+    public static string StChecking => T("در حال بررسی…", "Checking…");
+    public static string StHealthy => T("اتصال سالم است", "Connection is healthy");
+    public static string StIntlOnly => T("اینترنت داخلی وصل است، بین‌الملل قطع", "Domestic online, international down");
+    public static string StDomOnly => T("بین‌الملل وصل است، سایت‌های داخلی مشکل دارند", "International online, domestic sites failing");
+    public static string StUnstable => T("اتصال ناپایدار است", "Connection is unstable");
+    public static string StDown => T("اتصال قطع است", "Connection is down");
+
+    public static string Quality(int score) => score switch
+    {
+        >= 85 => T("عالی", "Excellent"),
+        >= 75 => T("خوب", "Good"),
+        >= 55 => T("متوسط", "Fair"),
+        >= 35 => T("ضعیف", "Poor"),
+        _ => T("بحرانی", "Critical")
+    };
+
+    public static string Of100 => T("از ۱۰۰", "of 100");
+    public static string QualityLabel => T("کیفیت", "Quality");
+    public static string MeteredBadge => T("اتصال حجم‌دار — بازه پایش طولانی‌تر شد", "Metered connection — interval extended");
+
+    // ───────────── بین‌الملل ─────────────
+    public static string AvgPing => T("پینگ میانگین", "Average ping");
+    public static string Jitter => T("جیتر (ناپایداری)", "Jitter");
+    public static string PacketLoss => T("افت بسته", "Packet loss");
+    public static string CloudflareIntl => T("Cloudflare (بین‌الملل)", "Cloudflare (international)");
+    public static string GoogleIntl => T("Google (بین‌الملل)", "Google (international)");
+    public static string NoAnswer => T("بدون پاسخ", "No answer");
+
+    public static string SpeedTest => T("تست سرعت", "Speed test");
+    public static string Download => T("دانلود", "Download");
+    public static string Upload => T("آپلود", "Upload");
+    public static string StartSpeed => T("شروع تست سرعت", "Start speed test");
+    public static string SpeedLight => T("سبک — ۱ مگ", "Light — 1 MB");
+    public static string SpeedStandard => T("استاندارد — ۵ مگ", "Standard — 5 MB");
+    public static string SpeedFull => T("کامل — ۲۵ مگ", "Full — 25 MB");
+    public static string SpeedHint => T("تست سرعت دیتا مصرف می‌کند و فقط با کلیک شما شروع می‌شود.", "Speed test uses data and only runs when you click.");
+    public static string SpeedRunning(int mb) => T($"در حال تست با {mb} مگابایت…", $"Testing with {mb} MB…");
+
+    // ───────────── داخلی ─────────────
+    public static string StatusLbl => T("وضعیت", "Status");
+    public static string Healthy => T("سالم", "Healthy");
+    public static string Partial => T("ناکامل", "Partial");
+    public static string Down => T("قطع", "Down");
+    public static string SitesAnswered => T("سایت‌های پاسخ‌ده", "Sites answering");
+    public static string DomesticHintOk => T("سایت‌های داخلی پاسخ می‌دهند.", "Domestic sites are responding.");
+    public static string DomesticHintFail => T("هیچ سایت داخلی پاسخ نداد — یا اینترنت قطع است یا شبکه داخلی مشکل دارد.",
+        "No domestic site responded — either internet is down or the domestic network has a problem.");
+    public static string DomesticIntro => T("دسترسی به سایت‌های ایرانی — همیشه از شبکه خود شما تست می‌شود.",
+        "Access to Iranian sites — always tested from your own network.");
+
+    // ───────────── فیلترشکن ─────────────
+    public static string ProxyEnableLbl => T("تست و پایش از مسیر فیلترشکن (پروکسی)", "Test and monitor through the VPN (proxy)");
+    public static string ProxyTypeLbl => T("نوع پروکسی", "Proxy type");
+    public static string ProxyHostLbl => T("آی‌پی / میزبان", "IP / Host");
+    public static string ProxyPortLbl => T("پورت", "Port");
+    public static string ProxyHelp => T(
+        "اگر کلاینت فیلترشکن روی همین ویندوز است معمولاً 127.0.0.1 است؛ پورت SOCKS5 معمولاً 10808 (v2rayN / Hiddify) و پورت HTTP معمولاً 10809.",
+        "If the VPN client runs on this PC, the host is usually 127.0.0.1; SOCKS5 is typically 10808 (v2rayN / Hiddify) and HTTP 10809.");
+    public static string ProxyTestBtn => T("تست اتصال از مسیر فیلترشکن", "Test through the VPN");
+    public static string DirectExitIp => T("IP خروجی مستقیم", "Direct exit IP");
+    public static string ProxyExitIp => T("IP خروجی از مسیر پروکسی", "Proxy exit IP");
+    public static string VpnStatusLbl => T("وضعیت فیلترشکن", "VPN status");
+    public static string VpnChecking => T("در حال تست پروکسی…", "Testing proxy…");
+
+    // وضعیت دودویی + دلیل
+    public static string VpnOn => T("فیلترشکن فعال است", "VPN is ON");
+    public static string VpnOff => T("فیلترشکن خاموش است", "VPN is OFF");
+    public static string VpnDead => T("فیلترشکن وصل نیست", "VPN is not working");
+    public static string VpnUnknown => T("نامشخص", "Unknown");
+
+    public static string VpnBadgeOn => T("فیلترشکن: فعال", "VPN: ON");
+    public static string VpnBadgeOff => T("فیلترشکن: خاموش", "VPN: OFF");
+    public static string VpnBadgeDead => T("فیلترشکن: وصل نیست", "VPN: not working");
+    public static string VpnBadgeUnknown => T("فیلترشکن: نامشخص", "VPN: unknown");
+
+    public static string VpnDetail(Snapshot s)
+    {
+        switch (s.VpnCase)
+        {
+            case VpnCase.IranIp:
+                return T($"IP شما در ایران است — {s.VpnIsp} — {s.VpnIp}",
+                    $"Your IP is in Iran — {s.VpnIsp} — {s.VpnIp}");
+            case VpnCase.ForeignIp:
+                return T($"IP شما در خارج است ({s.VpnCountry}) — {s.VpnIsp} — {s.VpnIp}",
+                    $"Your IP is abroad ({s.VpnCountry}) — {s.VpnIsp} — {s.VpnIp}");
+            case VpnCase.ProxyExitChanged:
+                {
+                    string extra = s.VpnPingMs > 0
+                        ? T($" — پینگ از مسیر پروکسی: {s.VpnPingMs:0} ms", $" — ping via proxy: {s.VpnPingMs:0} ms")
+                        : "";
+                    return T($"IP خروجی از مسیر پروکسی: {s.VpnIp} ({s.VpnCountry})", $"Exit IP via proxy: {s.VpnIp} ({s.VpnCountry})") + extra;
+                }
+            case VpnCase.ProxySameExit:
+                return T(
+                    "پروکسی پاسخ می‌دهد ولی IP خروجی همان IP مستقیم است؛ ترافیک از فیلترشکن رد نمی‌شود. «اتصال مستقیم» یا «سیستم‌پروکسی» کلاینت را بررسی کنید.",
+                    "The proxy answers but the exit IP equals your direct IP; traffic is not going through the VPN. Check the client's routing/system-proxy mode.");
+            case VpnCase.ProxyUnreachable:
+                return T(
+                    $"پروکسی {s.VpnProxyType} روی {s.VpnProxyHost}:{s.VpnProxyPort} در دسترس نیست. آیا کلاینت فیلترشکن باز است و پورت درست است؟",
+                    $"{s.VpnProxyType} proxy at {s.VpnProxyHost}:{s.VpnProxyPort} is unreachable. Is the VPN client running and the port correct?");
+            case VpnCase.GeoMissing:
+                return T("اطلاعات IP در دسترس نیست تا وضعیت تعیین شود.",
+                    "IP information is unavailable, so the status cannot be determined.");
+            default:
+                return "";
+        }
+    }
+
+    // ───────────── آلارم ─────────────
+    public static string IntervalHealthy => T("بازه بررسی (سالم)", "Check interval (healthy)");
+    public static string IntervalFast => T("بازه هنگام قطعی", "Interval when down");
+    public static string SoundAlarm => T("صدای آلارم", "Alarm sound");
+    public static string WinNotif => T("نوتیفیکیشن ویندوز", "Windows notification");
+    public static string Sec15 => T("۱۵ ثانیه", "15 sec");
+    public static string Sec30 => T("۳۰ ثانیه", "30 sec");
+    public static string Sec60 => T("۶۰ ثانیه", "60 sec");
+    public static string Sec120 => T("۲ دقیقه", "2 min");
+    public static string Sec5 => T("۵ ثانیه", "5 sec");
+    public static string Sec10 => T("۱۰ ثانیه", "10 sec");
+    public static string ColTime => T("زمان", "Time");
+    public static string ColEvent => T("رویداد", "Event");
+    public static string ColDuration => T("مدت", "Duration");
+    public static string ClearHistory => T("پاک کردن تاریخچه", "Clear history");
+    public static string OpenDataFolder => T("پوشه داده", "Data folder");
+    public static string HistoryCleared => T("تاریخچه پاک شد", "History cleared");
+    public static string NoHistory => T("هنوز رویدادی ثبت نشده — هنگام قطع یا وصل شدن اتصال اینجا نمایش داده می‌شود.",
+        "No events yet — disconnections and reconnections will appear here.");
+
+    public static string EvText(TransitionKind k) => k switch
+    {
+        TransitionKind.Down => T("اتصال قطع شد", "Connection lost"),
+        TransitionKind.Up => T("اتصال وصل شد", "Connection restored"),
+        TransitionKind.Unstable => T("اتصال ناپایدار شد", "Connection became unstable"),
+        TransitionKind.Recover => T("اتصال به حالت سالم برگشت", "Connection recovered"),
+        TransitionKind.PartialUp => T("بخشی از اتصال برگشت", "Connection partially restored"),
+        _ => T("اتصال کامل قطع شد", "Connection fully lost")
+    };
+    public static string EvBalloonDownTitle => T("اتصال قطع شد", "Connection lost");
+    public static string EvBalloonUpTitle => T("اتصال وصل شد", "Connection restored");
+    public static string EvBalloonUnstableTitle => T("اتصال ناپایدار", "Connection unstable");
+    public static string NextCheckSoon => T("بررسی بعدی در چند ثانیه دیگر…", "Next check in a few seconds…");
+
+    public static string Duration(TimeSpan t) => t.TotalSeconds < 60
+        ? T($"{t.TotalSeconds:0} ثانیه", $"{t.TotalSeconds:0} sec")
+        : T($"{t.TotalMinutes:0.#} دقیقه", $"{t.TotalMinutes:0.#} min");
+
+    // ───────────── تنظیمات ─────────────
+    public static string StartWithWin => T("شروع با ویندوز و سینی", "Windows startup & tray");
+    public static string StartupLbl => T("اجرای خودکار هنگام روشن شدن ویندوز", "Run automatically at Windows startup");
+    public static string TrayLbl => T("بستن پنجره = رفتن به کنار ساعت (بدون خروج)", "Closing the window = minimize to tray (no exit)");
+    public static string DomesticSitesLbl => T("آدرس سایت‌های داخلی", "Domestic site addresses");
+    public static string DomesticSitesHint => T("هر خط یک آدرس — برای تست اتصال داخلی", "One address per line — used for the domestic test");
+    public static string SaveSettings => T("ذخیره تنظیمات", "Save settings");
+    public static string SettingsSaved => T("تنظیمات ذخیره شد", "Settings saved");
+    public static string AboutData => T("درباره مصرف داده", "About data usage");
+    public static string DataNote => T(
+        "این برنامه از اتصال‌های باز دوباره استفاده می‌کند و در هر بررسی فقط چند کیلوبایت داده جابه‌جا می‌کند. در حالت اقتصادی ۶۰ ثانیه‌ای، مصرف روزانه حدود ۵ تا ۸ مگابایت است. تست سرعت فقط با کلیک شما اجرا می‌شود.",
+        "NetSanj reuses open connections and moves only a few kilobytes per check. In the 60-second economy mode, daily usage is about 5–8 MB. The speed test only runs when you click it.");
+    public static string LanguageLbl => T("زبان", "Language");
+
+    // ───────────── فوتر/عمومی ─────────────
+    public static string LastCheck(DateTime t, int normal, int fast) => T(
+        $"آخرین بررسی: {t:HH:mm:ss} — بازه: {normal}/{fast} ثانیه",
+        $"Last check: {t:HH:mm:ss} — interval: {normal}/{fast} sec");
+    public static string MonitorStopped => T("پایش متوقف شد — مصرف داده صفر.", "Monitoring stopped — zero data usage.");
+    public static string MonitorResumed => T("پایش ادامه یافت.", "Monitoring resumed.");
+    public static string MonitoringStarting => T("پایش آغاز شد — اولین بررسی در حال اجرا…", "Monitoring started — first check running…");
+    public static string Checking => T("در حال بررسی…", "Checking…");
+    public static string TrayShow => T("نمایش پنجره", "Show window");
+    public static string TrayCheckNow => T("بررسی فوری", "Check now");
+    public static string TrayExit => T("خروج", "Exit");
+    public static string TrayInTray => T("در کنار ساعت ماند و پایش ادامه دارد.", "Minimized to tray; monitoring continues.");
+    public static string AlreadyRunning => T("نت‌سنج از قبل در حال اجراست. آیکون آن کنار ساعت ویندوز است.",
+        "NetSanj is already running. Its icon is next to the Windows clock.");
+    public static string AlreadyRunningTitle => T("نت‌سنج", "NetSanj");
+
+    // خطاهای سایت داخلی
+    public static string SiteError(string code) => code switch
+    {
+        "" => "",
+        "timeout" or "تایم‌اوت" => T("تایم‌اوت", "timeout"),
+        "اتصال برقرار نشد" => T("بدون اتصال", "no connection"),
+        _ when code.StartsWith("خطای شبکه") => T(code, "network error"),
+        _ when code.StartsWith("خطای") => T(code, "error"),
+        _ => code
+    };
+}

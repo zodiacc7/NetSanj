@@ -1,0 +1,820 @@
+using System.Collections.ObjectModel;
+using System.IO;
+using System.Media;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Controls;
+using Button = System.Windows.Controls.Button;
+using ComboBox = System.Windows.Controls.ComboBox;
+using ComboBoxItem = System.Windows.Controls.ComboBoxItem;
+using Border = System.Windows.Controls.Border;
+using FontFamily = System.Windows.Media.FontFamily;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Shapes;
+using Microsoft.Win32;
+using WinForms = System.Windows.Forms;
+using Drawing = System.Drawing;
+using Color = System.Windows.Media.Color;
+using Brush = System.Windows.Media.Brush;
+using Point = System.Windows.Point;
+using Size = System.Windows.Size;
+
+namespace NetSanj;
+
+public partial class MainWindow : Window
+{
+    private readonly AppSettings _settings;
+    private readonly NetMonitor _monitor;
+    private WinForms.NotifyIcon? _tray;
+    private Drawing.Icon? _trayIcon;
+    private bool _exiting;
+    private bool _monitoring = true;
+    private Snapshot? _last;
+    private CancellationTokenSource? _manualCts;
+    private string _lastTransitionKey = "";
+    private DateTime _lastTransitionAt = DateTime.MinValue;
+    private DateTime _outageStart = DateTime.MinValue;
+    private int _speedMb = 1;
+    private string _proxyType = "SOCKS5";
+
+    private readonly ObservableCollection<HistoryRow> _history = new();
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        _settings = SettingsStore.Load();
+        Lang.Set(_settings.Language);
+
+        _monitor = new NetMonitor(_settings);
+        _monitor.SnapshotReady += OnSnapshot;
+        _monitor.TransitionOccurred += OnTransition;
+        _monitor.Log += msg => Dispatcher.Invoke(() => FooterText.Text = msg);
+
+        HistoryList.ItemsSource = _history;
+        LoadSettingsIntoUi();
+        ApplyLang();
+        LoadHistory();
+        InitTray();
+
+        Loaded += (_, _) =>
+        {
+            StyleBtn(BtnLangFa, Lang.IsFa);
+            StyleBtn(BtnLangEn, !Lang.IsFa);
+            StyleSpeedSize();
+            StyleProxyType();
+            if (!_started) BeginMonitoring();
+        };
+    }
+
+    private bool _started;
+    public void BeginMonitoring()
+    {
+        if (_started) return;
+        _started = true;
+        ApplySettingsFromUi();
+        _monitor.Start();
+        FooterText.Text = Lang.MonitoringStarting;
+    }
+
+    // ═══════════════════ زبان ═══════════════════
+
+    private void BtnLangFa_Click(object sender, RoutedEventArgs e) => SwitchLang("fa");
+    private void BtnLangEn_Click(object sender, RoutedEventArgs e) => SwitchLang("en");
+
+    private void SwitchLang(string lang)
+    {
+        if ((_settings.Language == lang)) return;
+        _settings.Language = lang;
+        Lang.Set(lang);
+        SettingsStore.Save(_settings);
+        ApplyLang();
+        if (_last != null) Render(_last);
+    }
+
+    private void ApplyLang()
+    {
+        bool fa = Lang.IsFa;
+        FlowDirection = fa ? System.Windows.FlowDirection.RightToLeft : System.Windows.FlowDirection.LeftToRight;
+        FontFamily = new FontFamily(fa ? "Tahoma, Segoe UI" : "Segoe UI, Tahoma");
+
+        // زبان‌ها سرجای خود هستند؛ از نظر ظاهری فقط برجسته می‌شود
+        StyleBtn(BtnLangFa, fa);
+        StyleBtn(BtnLangEn, !fa);
+
+        Title = $"{Lang.AppName} — {(fa ? "پایش کیفیت اینترنت" : "Internet quality monitor")}";
+        AppTitle.Text = Lang.AppName;
+        AppTagline.Text = Lang.AppTagline;
+        BtnToggleMonitor.Content = _monitoring ? Lang.StopMonitor : Lang.StartMonitor;
+        BtnCheckNow.Content = Lang.CheckNow;
+
+        // تب‌ها
+        TabIntlItem.Header = Lang.TabIntl;
+        TabDomesticItem.Header = Lang.TabDomestic;
+        TabVpnItem.Header = Lang.TabVpn;
+        TabAlarmItem.Header = Lang.TabAlarm;
+        TabSettingsItem.Header = Lang.TabSettings;
+
+        Of100Text.Text = Lang.Of100;
+        MeteredText.Text = Lang.MeteredBadge;
+
+        // بین‌الملل
+        LblAvgPing.Text = Lang.AvgPing;
+        LblJitter.Text = Lang.Jitter;
+        LblLoss.Text = Lang.PacketLoss;
+        LblCf.Text = Lang.CloudflareIntl;
+        LblGoogle.Text = Lang.GoogleIntl;
+        LblSpeedTest.Text = Lang.SpeedTest;
+        SpeedSizeLight.Content = Lang.SpeedLight;
+        SpeedSizeStd.Content = Lang.SpeedStandard;
+        SpeedSizeFull.Content = Lang.SpeedFull;
+        LblDownload.Text = Lang.Download;
+        LblUpload.Text = Lang.Upload;
+        BtnSpeed.Content = Lang.StartSpeed;
+        SpeedHint.Text = Lang.SpeedHint;
+        if (_last == null)
+        {
+            CfMs.Text = "—";
+            GoogleMs.Text = "—";
+        }
+
+        // داخلی
+        LblDomStatus.Text = Lang.StatusLbl;
+        LblDomCount.Text = Lang.SitesAnswered;
+        LblDomAvg.Text = Lang.AvgPing;
+        DomHint.Text = Lang.DomesticIntro;
+
+        // فیلترشکن
+        ProxyEnable.Content = Lang.ProxyEnableLbl;
+        LblProxyType.Text = Lang.ProxyTypeLbl;
+        LblProxyHost.Text = Lang.ProxyHostLbl;
+        LblProxyPort.Text = Lang.ProxyPortLbl;
+        ProxyHelpText.Text = Lang.ProxyHelp;
+        BtnProxyTest.Content = Lang.ProxyTestBtn;
+        LblDirectIp.Text = Lang.DirectExitIp;
+        LblProxyIp.Text = Lang.ProxyExitIp;
+        if (_last?.Proxy == null) VpnResultTitle.Text = Lang.VpnStatusLbl;
+
+        // آلارم
+        LblInterval.Text = Lang.IntervalHealthy;
+        LblFastInterval.Text = Lang.IntervalFast;
+        SoundCheck.Content = Lang.SoundAlarm;
+        NotifyCheck.Content = Lang.WinNotif;
+        ColHdrTime.Text = Lang.ColTime;
+        ColHdrEvent.Text = Lang.ColEvent;
+        ColHdrDuration.Text = Lang.ColDuration;
+        BtnClearHistory.Content = Lang.ClearHistory;
+        BtnOpenFolder.Content = Lang.OpenDataFolder;
+        EmptyHistoryText.Text = Lang.NoHistory;
+
+        var items = IntervalBox.Items.Cast<ComboBoxItem>().ToArray();
+        if (items.Length == 4)
+        {
+            items[0].Content = Lang.Sec15; items[1].Content = Lang.Sec30;
+            items[2].Content = Lang.Sec60; items[3].Content = Lang.Sec120;
+        }
+        var fits = FastIntervalBox.Items.Cast<ComboBoxItem>().ToArray();
+        if (fits.Length == 3)
+        {
+            fits[0].Content = Lang.Sec5; fits[1].Content = Lang.Sec10; fits[2].Content = Lang.Sec15;
+        }
+
+        // تنظیمات
+        LblStartupSection.Text = Lang.StartWithWin;
+        StartupCheck.Content = Lang.StartupLbl;
+        TrayCheck.Content = Lang.TrayLbl;
+        LblDomesticSection.Text = Lang.DomesticSitesLbl;
+        DomesticHint.Text = Lang.DomesticSitesHint;
+        BtnSaveSettings.Content = Lang.SaveSettings;
+        LblDataSection.Text = Lang.AboutData;
+        DataNote.Text = Lang.DataNote;
+
+        UpdateTrayMenu();
+        EmptyHistoryText.Visibility = _history.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        if (_last != null) Render(_last);
+    }
+
+    private static void StyleBtn(Button b, bool active)
+    {
+        b.ApplyTemplate();
+        if (b.Template?.FindName("lb", b) is Border lb) lb.Background = new SolidColorBrush(active ? Color.FromRgb(0x1E, 0x2A, 0x3A) : Colors.Transparent);
+        if (b.Template?.FindName("lb2", b) is Border lb2) lb2.Background = new SolidColorBrush(active ? Color.FromRgb(0x1E, 0x2A, 0x3A) : Colors.Transparent);
+        b.Foreground = new SolidColorBrush(active ? Color.FromRgb(0xE8, 0xED, 0xF5) : Color.FromRgb(0x93, 0xA0, 0xB4));
+    }
+
+    // ═══════════════════ تنظیمات ═══════════════════
+
+    private void LoadSettingsIntoUi()
+    {
+        ProxyEnable.IsChecked = _settings.ProxyEnabled;
+        ProxyHostBox.Text = _settings.ProxyHost;
+        ProxyPortBox.Text = _settings.ProxyPort.ToString();
+        _proxyType = _settings.ProxyType == "HTTP" ? "HTTP" : "SOCKS5";
+        StyleProxyType();
+
+        SoundCheck.IsChecked = _settings.SoundEnabled;
+        NotifyCheck.IsChecked = _settings.NotifyEnabled;
+        TrayCheck.IsChecked = _settings.MinimizeToTray;
+        StartupCheck.IsChecked = _settings.StartWithWindows;
+        DomesticBox.Text = string.Join(Environment.NewLine, _settings.DomesticSites);
+
+        SetComboByTag(IntervalBox, _settings.CheckIntervalSec);
+        SetComboByTag(FastIntervalBox, _settings.FastIntervalSec);
+        _speedMb = _settings.SpeedMb;
+        StyleSpeedSize();
+    }
+
+    private static void SetComboByTag(ComboBox cb, int value)
+    {
+        foreach (var item in cb.Items.OfType<ComboBoxItem>())
+        {
+            if (item.Tag?.ToString() == value.ToString()) { cb.SelectedItem = item; return; }
+        }
+        cb.SelectedIndex = 0;
+    }
+
+    private static int GetComboTag(ComboBox cb, int fallback) =>
+        cb.SelectedItem is ComboBoxItem it && int.TryParse(it.Tag?.ToString(), out int v) ? v : fallback;
+
+    private void ApplySettingsFromUi()
+    {
+        _settings.Language = Lang.IsFa ? "fa" : "en";
+        _settings.ProxyEnabled = ProxyEnable.IsChecked == true;
+        _settings.ProxyHost = ProxyHostBox.Text.Trim();
+        _settings.ProxyPort = int.TryParse(ProxyPortBox.Text.Trim(), out int p) ? p : 10808;
+        _settings.ProxyType = _proxyType;
+        _settings.SoundEnabled = SoundCheck.IsChecked == true;
+        _settings.NotifyEnabled = NotifyCheck.IsChecked == true;
+        _settings.MinimizeToTray = TrayCheck.IsChecked == true;
+        _settings.StartWithWindows = StartupCheck.IsChecked == true;
+
+        _settings.CheckIntervalSec = GetComboTag(IntervalBox, 60);
+        _settings.FastIntervalSec = GetComboTag(FastIntervalBox, 5);
+        _settings.SpeedMb = _speedMb;
+
+        var sites = DomesticBox.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Where(x => x.Length > 3).Distinct().Take(10).ToArray();
+        if (sites.Length > 0) _settings.DomesticSites = sites;
+
+        SettingsStore.Save(_settings);
+        ApplyStartup(_settings.StartWithWindows);
+    }
+
+    private void BtnSaveSettings_Click(object sender, RoutedEventArgs e)
+    {
+        ApplySettingsFromUi();
+        FooterText.Text = Lang.SettingsSaved + " — " + DateTime.Now.ToString("HH:mm:ss");
+    }
+
+    private static void ApplyStartup(bool enable)
+    {
+        try
+        {
+            string exe = Environment.ProcessPath ?? System.Diagnostics.Process.GetCurrentProcess().MainModule?.FileName ?? "";
+            if (string.IsNullOrEmpty(exe)) return;
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
+            if (key == null) return;
+            if (enable) key.SetValue("NetSanj", $"\"{exe}\" --tray");
+            else if (key.GetValue("NetSanj") != null) key.DeleteValue("NetSanj");
+        }
+        catch { }
+    }
+
+    // ═══════════════════ انتخاب‌گرها ═══════════════════
+
+    private void SpeedSize_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button b && int.TryParse(b.Tag?.ToString(), out int mb))
+        {
+            _speedMb = mb;
+            StyleSpeedSize();
+            _settings.SpeedMb = mb;
+            SettingsStore.Save(_settings);
+        }
+    }
+
+    private void StyleSpeedSize()
+    {
+        StyleSegBtn(SpeedSizeLight, _speedMb == 1);
+        StyleSegBtn(SpeedSizeStd, _speedMb == 5);
+        StyleSegBtn(SpeedSizeFull, _speedMb == 25);
+    }
+
+    private static void StyleSegBtn(Button b, bool active)
+    {
+        b.ApplyTemplate();
+        var key = b.Name switch { "SpeedSizeLight" => "sb", "SpeedSizeStd" => "sb2", _ => "sb3" };
+        if (b.Template?.FindName(key, b) is Border br)
+            br.Background = new SolidColorBrush(active ? Color.FromRgb(0x24, 0x3A, 0x55) : Color.FromRgb(0x1C, 0x24, 0x31));
+    }
+
+    private void ProxyType_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button b && b.Tag is string t)
+        {
+            _proxyType = t;
+            StyleProxyType();
+        }
+    }
+
+    private void StyleProxyType()
+    {
+        ProxyTypeSocks.ApplyTemplate(); ProxyTypeHttp.ApplyTemplate();
+        if (ProxyTypeSocks.Template?.FindName("tb", ProxyTypeSocks) is Border b1)
+            b1.Background = new SolidColorBrush(_proxyType == "SOCKS5" ? Color.FromRgb(0x24, 0x3A, 0x55) : Color.FromRgb(0x1C, 0x24, 0x31));
+        if (ProxyTypeHttp.Template?.FindName("tb2", ProxyTypeHttp) is Border b2)
+            b2.Background = new SolidColorBrush(_proxyType == "HTTP" ? Color.FromRgb(0x24, 0x3A, 0x55) : Color.FromRgb(0x1C, 0x24, 0x31));
+    }
+
+    private void ProxyPort_PreviewTextInput(object sender, System.Windows.Input.TextCompositionEventArgs e)
+    {
+        e.Handled = !Regex.IsMatch(e.Text, "^[0-9]+$");
+    }
+
+    // ═══════════════════ دریافت نتایج ═══════════════════
+
+    private void OnSnapshot(Snapshot s) => Dispatcher.BeginInvoke(() => Render(s));
+
+    private void OnTransition(Transition t)
+    {
+        string key = t.FromLevel + ">" + t.ToLevel;
+        if (key == _lastTransitionKey && (DateTime.Now - _lastTransitionAt).TotalSeconds < 3) return;
+        _lastTransitionKey = key; _lastTransitionAt = DateTime.Now;
+
+        Dispatcher.BeginInvoke(() =>
+        {
+            string duration = "";
+            if (t.ToLevel == 3) _outageStart = DateTime.Now;
+            if (t.ToLevel == 1 && _outageStart != DateTime.MinValue)
+            {
+                duration = Lang.Duration(DateTime.Now - _outageStart);
+                _outageStart = DateTime.MinValue;
+            }
+
+            var row = new HistoryRow
+            {
+                Time = t.Time.ToString("HH:mm:ss"),
+                Event = Lang.EvText(t.Kind),
+                Duration = duration,
+                IsDown = t.ToLevel == 3
+            };
+            _history.Insert(0, row);
+            while (_history.Count > 300) _history.RemoveAt(_history.Count - 1);
+            EmptyHistoryText.Visibility = Visibility.Collapsed;
+            AppendHistoryCsv(row);
+
+            if (t.ToLevel == 3)
+            {
+                if (_settings.SoundEnabled) SystemSounds.Hand.Play();
+                if (_settings.NotifyEnabled) TrayBalloon(Lang.EvBalloonDownTitle, Lang.NextCheckSoon);
+            }
+            else if (t.ToLevel == 1)
+            {
+                if (_settings.SoundEnabled) SystemSounds.Asterisk.Play();
+                if (_settings.NotifyEnabled) TrayBalloon(Lang.EvBalloonUpTitle, t.Snapshot != null ? ScoreSub(t.Snapshot) : "");
+            }
+            else if (t.ToLevel == 2)
+            {
+                if (_settings.SoundEnabled) SystemSounds.Exclamation.Play();
+                if (_settings.NotifyEnabled) TrayBalloon(Lang.EvBalloonUnstableTitle, Lang.EvText(t.Kind));
+            }
+
+            UpdateTray();
+        });
+    }
+
+    private string ScoreSub(Snapshot s) => $"{Lang.QualityLabel}: {s.Score} — {Lang.Quality(s.Score)}";
+
+    private void Render(Snapshot s)
+    {
+        _last = s;
+
+        var color = s.Level switch
+        {
+            1 => Color.FromRgb(0x35, 0xD0, 0x7F),
+            2 => Color.FromRgb(0xF5, 0xB9, 0x4A),
+            3 => Color.FromRgb(0xFF, 0x5E, 0x5E),
+            _ => Color.FromRgb(0x93, 0xA0, 0xB4)
+        };
+        StatusLamp.Fill = new SolidColorBrush(color);
+        HaloRing.Fill = new SolidColorBrush(Color.FromArgb(0x60, color.R, color.G, color.B));
+        StatusTitle.Text = StatusTextOf(s);
+        StatusSub.Text = s.Level == 0 ? "" : ScoreSub(s);
+        FooterText.Text = Lang.LastCheck(s.Time, _settings.CheckIntervalSec, _settings.FastIntervalSec) +
+            (s.Metered ? " · " : "");
+
+        StatusGlyph.Data = s.Level switch
+        {
+            1 => Geometry.Parse("M 8 15 L 13 20 L 25 8"),
+            2 => Geometry.Parse("M 16 5 L 16 17 M 16 22 L 16 24"),
+            3 => Geometry.Parse("M 9 9 L 23 23 M 23 9 L 9 23"),
+            _ => Geometry.Parse("M 8 16 L 24 16")
+        };
+
+        ScoreBig.Text = s.Level == 0 ? "—" : s.Score.ToString();
+        ScoreBadge.Background = new SolidColorBrush(Color.FromArgb(0x40, color.R, color.G, color.B));
+        ScoreText.Foreground = new SolidColorBrush(color);
+        ScoreText.Text = s.Level == 0 ? "—" : $"{Lang.Quality(s.Score)} — {s.Score}/100";
+        DrawScoreArc(s.Score, color);
+
+        MeteredBadge.Visibility = s.Metered ? Visibility.Visible : Visibility.Collapsed;
+
+        var (vtext, vcolor) = s.Vpn switch
+        {
+            VpnStatus.Active => (Lang.VpnBadgeOn, Color.FromRgb(0x35, 0xD0, 0x7F)),
+            VpnStatus.Inactive => (Lang.VpnBadgeOff, Color.FromRgb(0x93, 0xA0, 0xB4)),
+            VpnStatus.NotWorking => (Lang.VpnBadgeDead, Color.FromRgb(0xFF, 0x5E, 0x5E)),
+            _ => (Lang.VpnBadgeUnknown, Color.FromRgb(0x93, 0xA0, 0xB4))
+        };
+        VpnBadgeText.Text = vtext;
+        VpnBadgeText.Foreground = new SolidColorBrush(vcolor);
+        VpnBadge.Background = new SolidColorBrush(Color.FromArgb(0x30, vcolor.R, vcolor.G, vcolor.B));
+
+        // بین‌الملل
+        IntlAvg.Text = s.Intl.Ok ? ((int)s.Intl.AvgMs).ToString() : "—";
+        IntlJitter.Text = s.Intl.Ok ? ((int)s.Intl.JitterMs).ToString() : "—";
+        IntlLoss.Text = (((s.Intl.CfOk ? 0 : 1) + (s.Intl.GoogleOk ? 0 : 1)) * 50).ToString();
+        CfDot.Fill = DotBrush(s.Intl.CfOk);
+        GoogleDot.Fill = DotBrush(s.Intl.GoogleOk);
+        CfMs.Text = s.Intl.CfOk ? $"{s.Intl.CfMs} ms" : Lang.NoAnswer;
+        GoogleMs.Text = s.Intl.GoogleOk ? $"{s.Intl.GoogleMs} ms" : Lang.NoAnswer;
+
+        // داخلی
+        int domOk = s.Domestic.Sites.Count(x => x.Ok);
+        int domAll = s.Domestic.Sites.Count;
+        DomStatus.Text = domAll == 0 ? "—" : domOk == domAll ? Lang.Healthy : domOk == 0 ? Lang.Down : Lang.Partial;
+        DomStatus.Foreground = new SolidColorBrush(domAll > 0 && domOk == domAll
+            ? Color.FromRgb(0x35, 0xD0, 0x7F)
+            : domOk == 0 ? Color.FromRgb(0xFF, 0x5E, 0x5E) : Color.FromRgb(0xF5, 0xB9, 0x4A));
+        DomCount.Text = $"{domOk} / {domAll}";
+        DomAvg.Text = domOk > 0 ? ((int)s.Domestic.AvgMs).ToString() : "—";
+        DomHint.Text = s.Domestic.Ok ? Lang.DomesticHintOk : Lang.DomesticHintFail;
+
+        DomList.Children.Clear();
+        foreach (var site in s.Domestic.Sites)
+        {
+            var row = new Grid { Margin = new Thickness(0, 3, 0, 3) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var dot = new Ellipse { Width = 9, Height = 9, Fill = DotBrush(site.Ok), VerticalAlignment = VerticalAlignment.Center };
+            var name = new TextBlock { Text = site.Host, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            var ms = new TextBlock
+            {
+                Text = site.Ok ? $"{site.Ms} ms" : Lang.SiteError(site.Error),
+                FontSize = 12,
+                Foreground = new SolidColorBrush(Color.FromRgb(0x93, 0xA0, 0xB4)),
+                VerticalAlignment = VerticalAlignment.Center,
+                FlowDirection = System.Windows.FlowDirection.LeftToRight,
+                Margin = new Thickness(8, 0, 0, 0)
+            };
+            Grid.SetColumn(dot, 0); Grid.SetColumn(name, 1); Grid.SetColumn(ms, 2);
+            row.Children.Add(dot); row.Children.Add(name); row.Children.Add(ms);
+            DomList.Children.Add(row);
+        }
+
+        // فیلترشکن
+        DirectIpText.Text = s.DirectGeo == null ? "—" : $"{s.DirectGeo.Ip}  ({s.DirectGeo.Country})";
+        ProxyIpText.Text = s.Proxy?.ExitGeo == null ? "—" : $"{s.Proxy.ExitGeo.Ip}  ({s.Proxy.ExitGeo.Country})";
+        VpnResultTitle.Text = s.Vpn switch
+        {
+            VpnStatus.Active => Lang.VpnOn,
+            VpnStatus.Inactive => Lang.VpnOff,
+            VpnStatus.NotWorking => Lang.VpnDead,
+            _ => Lang.VpnUnknown
+        };
+        VpnResultDetail.Text = Lang.VpnDetail(s);
+        VpnResultBox.BorderBrush = new SolidColorBrush(Color.FromArgb(0x50, vcolor.R, vcolor.G, vcolor.B));
+
+        UpdateTray();
+    }
+
+    private string StatusTextOf(Snapshot s)
+    {
+        if (s.Level == 0) return Lang.StChecking;
+        if (s.Level == 1) return Lang.StHealthy;
+        if (s.Level == 3) return Lang.StDown;
+        if (!s.Intl.Ok && s.Domestic.Ok) return Lang.StIntlOnly;
+        if (s.Intl.Ok && !s.Domestic.Ok) return Lang.StDomOnly;
+        return Lang.StUnstable;
+    }
+
+    private void DrawScoreArc(int score, Color color)
+    {
+        double pct = Math.Clamp(score / 100.0, 0, 1);
+        double r = 28;
+        var center = new Point(37, 37);
+        double angle = 360 * pct - 90;
+        double rad = angle * Math.PI / 180;
+        var end = new Point(center.X + r * Math.Cos(rad), center.Y + r * Math.Sin(rad));
+
+        var start = new Point(center.X, center.Y - r);
+        var fig = new PathFigure { StartPoint = start };
+        if (pct > 0.001)
+            fig.Segments.Add(new ArcSegment(end, new Size(r, r), 0, pct > 0.5, SweepDirection.Clockwise, true));
+        ScoreArc.Data = new PathGeometry(new[] { fig });
+        ScoreArc.Stroke = new SolidColorBrush(color);
+    }
+
+    private static Brush DotBrush(bool ok) => new SolidColorBrush(ok
+        ? Color.FromRgb(0x35, 0xD0, 0x7F)
+        : Color.FromRgb(0xFF, 0x5E, 0x5E));
+
+    // ═══════════════════ دکمه‌ها ═══════════════════
+
+    private async void BtnCheckNow_Click(object sender, RoutedEventArgs e)
+    {
+        BtnCheckNow.IsEnabled = false;
+        FooterText.Text = Lang.Checking;
+        try
+        {
+            _manualCts?.Cancel();
+            _manualCts = new CancellationTokenSource();
+            var prev = _last;
+            var snap = await _monitor.CheckOnceAsync(_manualCts.Token, fetchGeo: true);
+            Render(snap);
+            if (prev != null && prev.Level != snap.Level)
+                OnTransition(new Transition
+                {
+                    Time = snap.Time, FromLevel = prev.Level, ToLevel = snap.Level,
+                    Kind = Transition.KindOf(prev.Level, snap.Level), Snapshot = snap
+                });
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            BtnCheckNow.IsEnabled = true;
+        }
+    }
+
+    private void BtnToggleMonitor_Click(object sender, RoutedEventArgs e)
+    {
+        _monitoring = !_monitoring;
+        if (_monitoring)
+        {
+            _monitor.Start();
+            BtnToggleMonitor.Content = Lang.StopMonitor;
+            FooterText.Text = Lang.MonitorResumed;
+        }
+        else
+        {
+            _monitor.Stop();
+            BtnToggleMonitor.Content = Lang.StartMonitor;
+            FooterText.Text = Lang.MonitorStopped;
+        }
+    }
+
+    private async void BtnSpeed_Click(object sender, RoutedEventArgs e)
+    {
+        BtnSpeed.IsEnabled = false;
+        SpeedBar.Value = 0;
+        DownSpeed.Text = "…";
+        UpSpeed.Text = "…";
+        int mb = _speedMb;
+        SpeedHint.Text = Lang.SpeedRunning(mb);
+
+        try
+        {
+            var downProg = new Progress<double>(v => DownSpeed.Text = (v * 8 / 1e6).ToString("0.0"));
+            var upProg = new Progress<double>(v => UpSpeed.Text = (v * 8 / 1e6).ToString("0.0"));
+
+            double downBps = await Net.SpeedDownAsync(mb, CancellationToken.None, downProg);
+            DownSpeed.Text = (downBps * 8 / 1e6).ToString("0.0");
+            SpeedBar.Value = 100;
+
+            double upBps = await Net.SpeedUpAsync(mb, CancellationToken.None, upProg);
+            UpSpeed.Text = (upBps * 8 / 1e6).ToString("0.0");
+            SpeedHint.Text = Lang.IsFa
+                ? $"دانلود {downBps * 8 / 1e6:0.0} و آپلود {upBps * 8 / 1e6:0.0} مگابیت بر ثانیه — مصرف {mb * 2} مگابایت"
+                : $"Download {downBps * 8 / 1e6:0.0} and upload {upBps * 8 / 1e6:0.0} Mbps — used {mb * 2} MB";
+        }
+        catch (Exception ex)
+        {
+            SpeedHint.Text = (Lang.IsFa ? "تست سرعت ناموفق: " : "Speed test failed: ") + ex.Message;
+        }
+        finally
+        {
+            BtnSpeed.IsEnabled = true;
+        }
+    }
+
+    private async void BtnProxyTest_Click(object sender, RoutedEventArgs e)
+    {
+        ApplySettingsFromUi();
+        BtnProxyTest.IsEnabled = false;
+        VpnResultTitle.Text = Lang.VpnStatusLbl;
+        VpnResultDetail.Text = Lang.VpnChecking;
+        try
+        {
+            _manualCts?.Cancel();
+            _manualCts = new CancellationTokenSource();
+            var snap = await _monitor.CheckOnceAsync(_manualCts.Token, fetchGeo: true);
+            Render(snap);
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            BtnProxyTest.IsEnabled = true;
+        }
+    }
+
+    // ═══════════════════ تاریخچه ═══════════════════
+
+    private void LoadHistory()
+    {
+        try
+        {
+            if (File.Exists(SettingsStore.HistoryPath))
+            {
+                var lines = File.ReadAllLines(SettingsStore.HistoryPath, Encoding.UTF8);
+                foreach (var line in lines.Reverse().Take(300))
+                {
+                    var parts = line.Split(';');
+                    if (parts.Length < 3) continue;
+                    _history.Add(new HistoryRow
+                    {
+                        Time = parts[0], Event = parts[1], Duration = parts[2],
+                        IsDown = parts[1].Contains("قطع شد") || parts[1].Contains("Connection lost")
+                    });
+                }
+            }
+        }
+        catch { }
+        EmptyHistoryText.Visibility = _history.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_history.Count > 0) LastEventText.Text = Lang.IsFa ? "آخرین رویداد بالا" : "Latest event on top";
+    }
+
+    private static void AppendHistoryCsv(HistoryRow row)
+    {
+        try
+        {
+            Directory.CreateDirectory(SettingsStore.Dir);
+            File.AppendAllText(SettingsStore.HistoryPath,
+                $"{row.Time};{row.Event.Replace(';', ',')};{row.Duration}{Environment.NewLine}",
+                new UTF8Encoding(true));
+        }
+        catch { }
+    }
+
+    private void BtnClearHistory_Click(object sender, RoutedEventArgs e)
+    {
+        _history.Clear();
+        try { File.Delete(SettingsStore.HistoryPath); } catch { }
+        EmptyHistoryText.Visibility = Visibility.Visible;
+        LastEventText.Text = Lang.HistoryCleared;
+    }
+
+    private void BtnOpenFolder_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Directory.CreateDirectory(SettingsStore.Dir);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = SettingsStore.Dir,
+                UseShellExecute = true
+            });
+        }
+        catch { }
+    }
+
+    // ═══════════════════ سینی ═══════════════════
+
+    private void InitTray()
+    {
+        try
+        {
+            _trayIcon = MakeTrayIcon(Drawing.Color.FromArgb(0x35, 0xD0, 0x7F));
+            _tray = new WinForms.NotifyIcon
+            {
+                Icon = _trayIcon,
+                Text = "NetSanj",
+                Visible = true
+            };
+            _tray.DoubleClick += (_, _) => Dispatcher.Invoke(ShowFromTray);
+        }
+        catch { }
+        UpdateTrayMenu();
+    }
+
+    private void UpdateTrayMenu()
+    {
+        if (_tray == null) return;
+        try
+        {
+            var menu = new WinForms.ContextMenuStrip();
+            menu.Items.Add(Lang.TrayShow, null, (_, _) => Dispatcher.Invoke(ShowFromTray));
+            menu.Items.Add(Lang.TrayCheckNow, null, (_, _) => Dispatcher.Invoke(async () => await QuickCheck()));
+            menu.Items.Add(new WinForms.ToolStripSeparator());
+            menu.Items.Add(Lang.TrayExit, null, (_, _) => Dispatcher.Invoke(ExitApp));
+            _tray.ContextMenuStrip = menu;
+        }
+        catch { }
+    }
+
+    private static Drawing.Icon MakeTrayIcon(Drawing.Color c)
+    {
+        using var bmp = new Drawing.Bitmap(16, 16);
+        using (var g = Drawing.Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.Clear(Drawing.Color.Transparent);
+            using var back = new Drawing.SolidBrush(Drawing.Color.FromArgb(255, 0x17, 0x1C, 0x24));
+            g.FillEllipse(back, 0, 0, 15, 15);
+            using var white = new Drawing.SolidBrush(Drawing.Color.White);
+            g.FillRectangle(white, 4, 9, 2, 4);
+            g.FillRectangle(white, 7, 6, 2, 7);
+            g.FillRectangle(white, 10, 3, 2, 10);
+            using var dot = new Drawing.SolidBrush(c);
+            g.FillEllipse(dot, 10, 0, 5, 5);
+        }
+        return Drawing.Icon.FromHandle(bmp.GetHicon());
+    }
+
+    private void UpdateTray()
+    {
+        if (_tray == null || _last == null) return;
+        var c = _last.Level switch
+        {
+            1 => Drawing.Color.FromArgb(0x35, 0xD0, 0x7F),
+            2 => Drawing.Color.FromArgb(0xF5, 0xB9, 0x4A),
+            3 => Drawing.Color.FromArgb(0xFF, 0x5E, 0x5E),
+            _ => Drawing.Color.Gray
+        };
+        try
+        {
+            _trayIcon = MakeTrayIcon(c);
+            _tray.Icon = _trayIcon;
+            string tip = $"{Lang.AppName} — {StatusTextOf(_last)}";
+            if (tip.Length > 63) tip = tip[..63];
+            _tray.Text = tip;
+        }
+        catch { }
+    }
+
+    private void TrayBalloon(string title, string text)
+    {
+        try
+        {
+            _tray!.BalloonTipTitle = title;
+            _tray.BalloonTipText = text;
+            _tray.BalloonTipIcon = WinForms.ToolTipIcon.Info;
+            _tray.ShowBalloonTip(4000);
+        }
+        catch { }
+    }
+
+    private async Task QuickCheck()
+    {
+        FooterText.Text = Lang.Checking;
+        _manualCts?.Cancel();
+        _manualCts = new CancellationTokenSource();
+        var snap = await _monitor.CheckOnceAsync(_manualCts.Token);
+        Render(snap);
+    }
+
+    private void ShowFromTray()
+    {
+        Show();
+        WindowState = WindowState.Normal;
+        Activate();
+    }
+
+    private void Window_StateChanged(object sender, EventArgs e)
+    {
+        if (WindowState == WindowState.Minimized && _settings.MinimizeToTray)
+            Hide();
+    }
+
+    private void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (!_exiting && _settings.MinimizeToTray)
+        {
+            e.Cancel = true;
+            Hide();
+            try { _tray?.ShowBalloonTip(2500, Lang.AppName, Lang.TrayInTray, WinForms.ToolTipIcon.Info); } catch { }
+            return;
+        }
+        ExitApp();
+    }
+
+    private void ExitApp()
+    {
+        _exiting = true;
+        _monitor.Stop();
+        try { _tray?.Dispose(); } catch { }
+        try { SettingsStore.Save(_settings); } catch { }
+        System.Windows.Application.Current.Shutdown();
+    }
+}
+
+public sealed class HistoryRow
+{
+    public string Time { get; set; } = "";
+    public string Event { get; set; } = "";
+    public string Duration { get; set; } = "";
+    public bool IsDown { get; set; }
+}
