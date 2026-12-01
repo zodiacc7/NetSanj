@@ -6,7 +6,7 @@
 
 - **نسخه:** 1.2 — اصلاح باگ‌های شبکه + قابلیت‌های جدید (فهرست پایین).
 - **ساخت:** `NetSanj/NetSanj.csproj` — `net8.0-windows` + WPF + WinForms (NotifyIcon) + فونت جاسازی‌شده. در این سندباکس .NET SDK نصب نیست؛ **کامپایل در CI ویندوز** انجام و تست می‌شود.
-- **CI:** `.github/workflows/ci.yml` → build WPF + اجرای `tests/NetSanj.Tests` روی `windows-latest`.
+- **CI:** `.github/workflows/ci.yml` → build WPF + اجرای `tests/NetSanj.Tests` روی `windows-latest` (آخرین اجرا: **سبز**، ۲۲ تست).
 - **انتشار:** `.github/workflows/release.yml` → با تگ `vX.Y.Z` هر دو EXE (Portable/Light) + `SHA256SUMS.txt` در GitHub Releases.
 - **رابط گرافیکی روی ویندوز واقعی هنوز تست دستی نشده.**
 
@@ -32,7 +32,8 @@
 - **تست سرعت قابل توقف** با دکمه Stop.
 - **`App.xaml.cs`:** ثبت خطا در `%AppData%\NetSanj\error.log` و `DispatcherUnhandledException` با `Handled=true` — برنامه با یک خطای رابط نمی‌بندد.
 - **بازگردانی تنظیمات پیش‌فرض** + نمایش مسیر داده در تب تنظیمات.
-- **تست‌ها:** `tests/NetSanj.Tests` (بدون NuGet؛ سرورهای محلی HTTP/پروکسی داخل خود تست) — ۲۱ تست.
+- **تست‌ها:** `tests/NetSanj.Tests` (بدون NuGet؛ سرورهای محلی HTTP/پروکسی داخل خود تست) — ۲۲ تست. نتیجه به‌صورت `test-results.json` آپلود می‌شود و در صورت شکست، جزئیات به‌صورت کامنت روی PR نوشته می‌شود (لاگ Actions در این محیط در دسترس نیست).
+- **دو باگ واقعی که CI پیدا کرد و رفع شد:** (۱) ترتیب بایت‌های احراز هویت SOCKS5 طبق RFC 1929 اشتباه بود (PLEN جای دیگری می‌آمد) — احراز هویت روی پروکسی واقعی شکست می‌خورد؛ (۲) `DebounceLevel` مقدار `FromLevel` را از سطح خامِ نمونه‌ی قبلی می‌گرفت، پس قطعی ۱→۳ به‌صورت `PartialDown`/«۳→۳» ثبت می‌شد.
 - **`tests/proxy_servers.py`:** پورت‌های ۱۰۸۰۸/۱۰۸۰۹/۱۰۸۱۰/۱۰۸۱۱ (دو تای آخر با auth، user/pass = test/test).
 
 ## کارهای باز/احتمالی برای قدم بعد
@@ -54,3 +55,5 @@
 - تنظیمات و تاریخچه در `%AppData%\NetSanj\` ذخیره می‌شوند (settings.json و history.csv و error.log).
 - تست‌ها `Net.TimeoutMs` را تغییر می‌دهند ولی `Net.ResetPool()` در پایان هر تست فراخوانی می‌شود.
 - در سندباکس Linux، کامپایل C# ممکن نیست (`api.nuget.org` و `dotnetcli` بسته‌اند)؛ از پیمایش نحوی tree-sitter C# (`/tmp/tscheck`) برای چک سریع استفاده شد — منبعِ حقیقت همان CI است.
+- **دسترسی لاگ Actions در این سندباکس بسته است** (امضای blobهای Azure رد می‌شود). برای دیدن نتیجه‌ی تست از این راه‌ها استفاده کنید: کامنتِ خودکار روی PR (`actions/github-script`) یا آرتیفکت `test-results`. الگوی کار: CI را با commit "چاپ" کنید، نتیجه را از PR بخوانید.
+- `git remote` به‌صورت موقت به `https://x-access-token:<token>@github.com/...` تنظیم شد تا `fetch` کار کند؛ توکن در `.git/config` است (از اسنپ‌شات مستثنی).
