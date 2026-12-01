@@ -268,6 +268,21 @@ internal static class Program
             }
         }
 
+        public const string GeoJson =
+            "{\"status\":\"success\",\"country\":\"Germany\",\"countryCode\":\"DE\",\"city\":\"Berlin\"," +
+            "\"isp\":\"Test ISP\",\"org\":\"Test Org\",\"as\":\"AS64500\",\"proxy\":false,\"hosting\":true,\"query\":\"203.0.113.9\"}";
+
+        private static byte[] JsonResponse()
+        {
+            var body = Encoding.UTF8.GetBytes(GeoJson);
+            var head = Encoding.ASCII.GetBytes(
+                $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
+            var all = new byte[head.Length + body.Length];
+            head.CopyTo(all, 0);
+            body.CopyTo(all, head.Length);
+            return all;
+        }
+
         public async ValueTask DisposeAsync()
         {
             _cts.Cancel();
@@ -614,7 +629,7 @@ internal static class Program
         var exit = await Proxy.ExitIpAsync("HTTP", "127.0.0.1", px.Port, 4000, "user2", "hunter2", CancellationToken.None);
         Assert(px.AuthHeader != null, "Proxy-Authorization header missing");
         var expected = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("user2:hunter2"));
-        Assert(px.AuthHeader.Trim() == expected, "wrong Basic header: " + px.AuthHeader);
+        Assert(px.AuthHeader?.Trim() == expected, "wrong Basic header: " + (px.AuthHeader ?? "null"));
         Assert(exit != null, "authenticated HTTP CONNECT should reach the target");
     }
 
