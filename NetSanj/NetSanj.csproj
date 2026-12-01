@@ -9,7 +9,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>NetSanj</AssemblyName>
     <RootNamespace>NetSanj</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.2.0</Version>
     <Authors>NetSanj</Authors>
     <Product>نت‌سنج</Product>
     <Description>پایش کیفیت اتصال اینترنت — بین‌الملل، داخلی و فیلترشکن</Description>
@@ -18,10 +18,27 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <InvariantGlobalization>false</InvariantGlobalization>
     <NoWarn>$(NoWarn);CA1416</NoWarn>
+    <Deterministic>true</Deterministic>
   </PropertyGroup>
 
   <ItemGroup>
     <Resource Include="App.ico" />
+  </ItemGroup>
+
+  <!-- ───── فونت وزیرمتن (SIL OFL 1.1) — جاسازی‌شده در EXE، نیاز به نصب روی ویندوز نیست ───── -->
+  <ItemGroup>
+    <EmbeddedResource Include="Fonts\Vazirmatn-Regular.ttf" />
+    <EmbeddedResource Include="Fonts\Vazirmatn-Medium.ttf" />
+    <EmbeddedResource Include="Fonts\Vazirmatn-SemiBold.ttf" />
+    <EmbeddedResource Include="Fonts\Vazirmatn-Bold.ttf" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Remove="Fonts\*.ttf" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="NetSanj.Tests" />
   </ItemGroup>
 
 </Project>

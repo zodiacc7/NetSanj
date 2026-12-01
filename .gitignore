@@ -1,0 +1,20 @@
+# ───── خروجی ساخت ─────
+bin/
+obj/
+out/
+out-light/
+release/
+publish/
+*.user
+*.suo
+.vs/
+
+# ───── ابزار و کش ─────
+node_modules/
+__pycache__/
+*.pyc
+.tmp/
+
+# ───── سیستم ─────
+.DS_Store
+Thumbs.db

@@ -21,6 +21,8 @@ public sealed class AppSettings
     public string ProxyType { get; set; } = "SOCKS5";      // SOCKS5 | HTTP
     public string ProxyHost { get; set; } = "127.0.0.1";
     public int ProxyPort { get; set; } = 10808;
+    public string ProxyUser { get; set; } = "";            // خالی = بدون احراز هویت
+    public string ProxyPass { get; set; } = "";
 
     public int SpeedMb { get; set; } = 1;                  // حجم تست سرعت (مگابایت)
 
@@ -111,6 +113,7 @@ public sealed class ProxyCheck
     public string Type { get; set; } = "SOCKS5";
     public string Host { get; set; } = "";
     public int Port { get; set; }
+    public bool Auth { get; set; }              // از احراز هویت کاربر/رمز استفاده شد
     public GeoInfo? ExitGeo { get; set; }
     public string Error { get; set; } = "";
 }
@@ -138,7 +141,9 @@ public enum VpnCase
 
 public enum TransitionKind
 {
-    Down, Up, Unstable, Recover, PartialUp, PartialDown
+    Down, Up, Unstable, Recover, PartialUp, PartialDown,
+    VpnUp,        // فیلترشکن فعال شد
+    VpnDown       // فیلترشکن قطع/خاموش شد
 }
 
 public sealed class Snapshot
@@ -152,6 +157,14 @@ public sealed class Snapshot
     public int Score { get; set; }
     public int Level { get; set; }               // 0 نامشخص، 1 سالم، 2 هشدار، 3 قطع
     public bool Metered { get; set; }
+    public int GeoAgeSec { get; set; } = -1;     // سن اطلاعات IP (ثانیه)؛ -1 = نداریم
+
+    // ── ریزجزئیات (برای رابط) ──
+    public int DomesticOk { get; set; }
+    public int DomesticTotal { get; set; }
+    public int DomesticWarn { get; set; }        // تعداد سایت داخلیِ کند (> ۱۵۰۰ms)
+    public string BestDomestic { get; set; } = ""; // سریع‌ترین سایت داخلی
+    public int BestDomesticMs { get; set; } = -1;
 
     // ── فیلترشکن ──
     public VpnStatus Vpn { get; set; } = VpnStatus.Unknown;
@@ -163,6 +176,10 @@ public sealed class Snapshot
     public string VpnProxyHost { get; set; } = "";
     public int VpnProxyPort { get; set; }
     public double VpnPingMs { get; set; }
+    public bool VpnProxyAuth { get; set; }
+
+    // ── قطع‌شدن بررسی (کاربر Stop کرد) — برای اینکه آلارم الکی ساخته نشود ──
+    public bool Cancelled { get; set; }
 }
 
 public sealed class Transition
@@ -182,4 +199,7 @@ public sealed class Transition
         if (from == 3 && to == 2) return TransitionKind.PartialUp;
         return TransitionKind.PartialDown;
     }
+
+    /// <summary>رنگ‌بندی/متن بر اساس نوع — برای آیکون سینی و آلارم</summary>
+    public bool IsGood => Kind is TransitionKind.Up or TransitionKind.Recover or TransitionKind.PartialUp or TransitionKind.VpnUp;
 }

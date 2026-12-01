@@ -65,6 +65,8 @@ public static class Lang
     public static string SpeedFull => T("کامل — ۲۵ مگ", "Full — 25 MB");
     public static string SpeedHint => T("تست سرعت دیتا مصرف می‌کند و فقط با کلیک شما شروع می‌شود.", "Speed test uses data and only runs when you click.");
     public static string SpeedRunning(int mb) => T($"در حال تست با {mb} مگابایت…", $"Testing with {mb} MB…");
+    public static string SpeedStop => T("توقف تست", "Stop test");
+    public static string SpeedCancelled => T("تست سرعت متوقف شد — مصرف قطع شد.", "Speed test stopped — usage cut off.");
 
     // ───────────── داخلی ─────────────
     public static string StatusLbl => T("وضعیت", "Status");
@@ -77,6 +79,11 @@ public static class Lang
         "No domestic site responded — either internet is down or the domestic network has a problem.");
     public static string DomesticIntro => T("دسترسی به سایت‌های ایرانی — همیشه از شبکه خود شما تست می‌شود.",
         "Access to Iranian sites — always tested from your own network.");
+    public static string FastestSite(string host, int ms) => T($"سریع‌ترین: {host} — {ms} ms", $"Fastest: {host} — {ms} ms");
+    public static string LatFast => T("سریع", "fast");
+    public static string LatMid => T("متوسط", "ok");
+    public static string LatSlow => T("کند", "slow");
+    public static string SlowSites(int n) => T($"{n} سایت کند (بیش از ۱٫۵ ثانیه)", $"{n} slow site(s) over 1.5 s");
 
     // ───────────── فیلترشکن ─────────────
     public static string ProxyEnableLbl => T("تست و پایش از مسیر فیلترشکن (پروکسی)", "Test and monitor through the VPN (proxy)");
@@ -87,10 +94,22 @@ public static class Lang
         "اگر کلاینت فیلترشکن روی همین ویندوز است معمولاً 127.0.0.1 است؛ پورت SOCKS5 معمولاً 10808 (v2rayN / Hiddify) و پورت HTTP معمولاً 10809.",
         "If the VPN client runs on this PC, the host is usually 127.0.0.1; SOCKS5 is typically 10808 (v2rayN / Hiddify) and HTTP 10809.");
     public static string ProxyTestBtn => T("تست اتصال از مسیر فیلترشکن", "Test through the VPN");
+    public static string ProxyUserLbl => T("نام کاربری (اختیاری)", "Username (optional)");
+    public static string ProxyPassLbl => T("رمز عبور", "Password");
+    public static string ProxyAuthHint => T(
+        "اگر پروکسی احراز هویت دارد، نام کاربری و رمز را همین‌جا وارد کنید (SOCKS5: RFC 1929، HTTP: Basic).",
+        "If the proxy requires authentication, enter username and password (SOCKS5: RFC 1929, HTTP: Basic).");
+    public static string ProxyOnlyTesting => T("در حال تست فقط پروکسی…", "Testing the proxy only…");
+    public static string ProxyOk(string type, string host, int port, double ms) => T(
+        $"پروکسی {type} روی {host}:{port} پاسخ می‌دهد — {ms:0} ms",
+        $"{type} proxy at {host}:{port} answers — {ms:0} ms");
     public static string DirectExitIp => T("IP خروجی مستقیم", "Direct exit IP");
     public static string ProxyExitIp => T("IP خروجی از مسیر پروکسی", "Proxy exit IP");
     public static string VpnStatusLbl => T("وضعیت فیلترشکن", "VPN status");
     public static string VpnChecking => T("در حال تست پروکسی…", "Testing proxy…");
+    public static string VpnGeoStale(int sec) => sec < 0
+        ? T("IP شما خوانده نشد", "your IP could not be read")
+        : T($"IP شما {sec} ثانیه پیش خوانده شد", $"your IP was read {sec} s ago");
 
     // وضعیت دودویی + دلیل
     public static string VpnOn => T("فیلترشکن فعال است", "VPN is ON");
@@ -136,6 +155,24 @@ public static class Lang
         }
     }
 
+    /// <summary>ترجمه پیام‌های خطای لایه پروکسی (که در Proxy.cs فارسی تولید می‌شوند)</summary>
+    public static string ProxyError(string code)
+    {
+        if (string.IsNullOrEmpty(code)) return "";
+        if (!IsFa)
+        {
+            if (code.Contains("407")) return "the HTTP proxy requires authentication (407)";
+            if (code.Contains("نام کاربری یا رمز")) return "wrong username or password for the SOCKS5 proxy";
+            if (code.Contains("احراز هویت می‌خواهد")) return "the SOCKS5 proxy requires authentication but no username is set";
+            if (code.Contains("هیچ روشی")) return "the proxy rejected all authentication methods";
+            if (code.Contains("پروکسی در دسترس نیست")) return "the proxy is unreachable";
+            if (code.Contains("تایم‌اوت")) return "the proxy timed out";
+            if (code.Contains("خطای اتصال")) return "the proxy could not reach the destination";
+            if (code.Contains("اتصال بسته")) return "the connection was closed";
+        }
+        return code;
+    }
+
     // ───────────── آلارم ─────────────
     public static string IntervalHealthy => T("بازه بررسی (سالم)", "Check interval (healthy)");
     public static string IntervalFast => T("بازه هنگام قطعی", "Interval when down");
@@ -163,16 +200,36 @@ public static class Lang
         TransitionKind.Unstable => T("اتصال ناپایدار شد", "Connection became unstable"),
         TransitionKind.Recover => T("اتصال به حالت سالم برگشت", "Connection recovered"),
         TransitionKind.PartialUp => T("بخشی از اتصال برگشت", "Connection partially restored"),
+        TransitionKind.VpnUp => T("فیلترشکن فعال شد", "VPN came on"),
+        TransitionKind.VpnDown => T("فیلترشکن قطع شد", "VPN went off"),
         _ => T("اتصال کامل قطع شد", "Connection fully lost")
     };
     public static string EvBalloonDownTitle => T("اتصال قطع شد", "Connection lost");
     public static string EvBalloonUpTitle => T("اتصال وصل شد", "Connection restored");
     public static string EvBalloonUnstableTitle => T("اتصال ناپایدار", "Connection unstable");
+    public static string EvBalloonVpnUpTitle => T("فیلترشکن فعال شد", "VPN is on");
+    public static string EvBalloonVpnDownTitle => T("فیلترشکن وصل نیست", "VPN is not working");
     public static string NextCheckSoon => T("بررسی بعدی در چند ثانیه دیگر…", "Next check in a few seconds…");
+    public static string TestAlarm => T("آزمایش آلارم", "Test alarm");
+    public static string TestAlarmBody => T("اگر این نوتیفیکیشن و صدا را می‌بینید، آلارم درست کار می‌کند.", "If you see this notification and hear the sound, alarms work.");
+    public static string TestAlarmTitle => T("آزمایش آلارم نت‌سنج", "NetSanj alarm test");
+    public static string SummaryTitle => T("خلاصه ۲۴ ساعت اخیر", "Last 24 hours");
+    public static string SummaryLine(int samples, int healthyPct, int downCount, string downFor) =>
+        samples == 0
+            ? T("هنوز نمونه‌ای برای خلاصه‌سازی نیست.", "No samples yet.")
+            : T($"{samples} بررسی — {healthyPct}٪ سالم — {downCount} بار قطعی — جمعاً {downFor}",
+                $"{samples} checks — {healthyPct}% healthy — {downCount} outages — {downFor} total");
 
-    public static string Duration(TimeSpan t) => t.TotalSeconds < 60
-        ? T($"{t.TotalSeconds:0} ثانیه", $"{t.TotalSeconds:0} sec")
-        : T($"{t.TotalMinutes:0.#} دقیقه", $"{t.TotalMinutes:0.#} min");
+    // سرستون تاریخچه
+    public static string ColDate => T("تاریخ", "Date");
+    public static string HistoryHint => T("رویدادها در فایل history.csv هم ذخیره می‌شوند.", "Events are also stored in history.csv.");
+
+    public static string Duration(TimeSpan t)
+    {
+        if (t.TotalSeconds < 60) return T($"{t.TotalSeconds:0} ثانیه", $"{t.TotalSeconds:0} sec");
+        if (t.TotalMinutes < 60) return T($"{t.TotalMinutes:0.#} دقیقه", $"{t.TotalMinutes:0.#} min");
+        return T($"{t.TotalHours:0.#} ساعت", $"{t.TotalHours:0.#} h");
+    }
 
     // ───────────── تنظیمات ─────────────
     public static string StartWithWin => T("شروع با ویندوز و سینی", "Windows startup & tray");
@@ -187,6 +244,12 @@ public static class Lang
         "این برنامه از اتصال‌های باز دوباره استفاده می‌کند و در هر بررسی فقط چند کیلوبایت داده جابه‌جا می‌کند. در حالت اقتصادی ۶۰ ثانیه‌ای، مصرف روزانه حدود ۵ تا ۸ مگابایت است. تست سرعت فقط با کلیک شما اجرا می‌شود.",
         "NetSanj reuses open connections and moves only a few kilobytes per check. In the 60-second economy mode, daily usage is about 5–8 MB. The speed test only runs when you click it.");
     public static string LanguageLbl => T("زبان", "Language");
+    public static string ResetSettings => T("بازگردانی تنظیمات پیش‌فرض", "Reset to defaults");
+    public static string ResetSettingsTitle => T("بازگردانی تنظیمات؟", "Reset settings?");
+    public static string ResetSettingsBody => T("همه تنظیمات به مقادیر پیش‌فرض برمی‌گردد. تاریخچه پاک نمی‌شود.", "All settings return to defaults. History is kept.");
+    public static string ResetDone => T("تنظیمات به پیش‌فرض برگشت", "Settings were reset");
+    public static string DataPathLbl => T("محل ذخیره تنظیمات و تاریخچه", "Settings and history are stored in");
+    public static string AppVersion => "1.2.0";
 
     // ───────────── فوتر/عمومی ─────────────
     public static string LastCheck(DateTime t, int normal, int fast) => T(
@@ -194,6 +257,7 @@ public static class Lang
         $"Last check: {t:HH:mm:ss} — interval: {normal}/{fast} sec");
     public static string MonitorStopped => T("پایش متوقف شد — مصرف داده صفر.", "Monitoring stopped — zero data usage.");
     public static string MonitorResumed => T("پایش ادامه یافت.", "Monitoring resumed.");
+    public static string MonitorStoppedShort => T("پایش متوقف", "paused");
     public static string MonitoringStarting => T("پایش آغاز شد — اولین بررسی در حال اجرا…", "Monitoring started — first check running…");
     public static string Checking => T("در حال بررسی…", "Checking…");
     public static string TrayShow => T("نمایش پنجره", "Show window");
@@ -205,6 +269,11 @@ public static class Lang
     public static string AlreadyRunningTitle => T("نت‌سنج", "NetSanj");
 
     // خطاهای سایت داخلی
+    public static string ErrorTitle => T("خطای غیرمنتظره", "Unexpected error");
+    public static string ErrorBody(string detail) => T(
+        "نت‌سنج با یک خطای غیرمنتظره روبه‌رو شد و ادامه می‌دهد. جزئیات در فایل error.log ذخیره شد.\n\n" + detail,
+        "NetSanj hit an unexpected error and keeps running. Details were written to error.log.\n\n" + detail);
+
     public static string SiteError(string code) => code switch
     {
         "" => "",

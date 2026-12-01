@@ -13,6 +13,7 @@ public sealed class MonitorEventArgs : EventArgs
 /// حلقه پایش با بازه تطبیقی:
 ///   سالم → هر CheckIntervalSec (پیش‌فرض ۶۰ ثانیه)
 ///   قطع/هشدار → هر FastIntervalSec (پیش‌فرض ۵ ثانیه) تا لحظه دقیق وصل شدن ثبت شود
+/// وضعیت‌های گذرا پیش از اعلام، debounce می‌شوند تا پرش‌های تک‌نمونه‌ای آلارم الکی نسازند.
 /// </summary>
 public sealed class NetMonitor
 {
@@ -27,9 +28,32 @@ public sealed class NetMonitor
     private GeoInfo? _cachedDirectGeo;
     private DateTime _lastGeoFetch = DateTime.MinValue;
 
+    // ── ضدلرزش (debounce): سطح جدید باید N بار پیوسته تأیید شود ──
+    private int _pendingLevel = -1;
+    private int _pendingCount;
+    private int _committedLevel = -1;
+
+    // ── پروکسی ──
+    private int _proxyFailStreak;
+    private VpnStatus _reportedVpn = VpnStatus.Unknown;
+
+    // ── تاریخچه رویدادها (تعداد بررسی‌های هر وضعیت؛ برای خلاصه ۲۴ ساعت) ──
+    private readonly Queue<(DateTime t, int level, VpnStatus vpn)> _events = new();
+
     public NetMonitor(AppSettings settings) { Settings = settings; }
 
     public bool Running => _loop != null && !_loop.IsCompleted;
+
+    /// <summary>تعداد نمونه‌های اخیر با سطح/وضعیت مشخص (برای خلاصه ۲۴ ساعته)</summary>
+    public (int healthy, int warn, int down, int total) RecentStats(TimeSpan window)
+    {
+        lock (_events)
+        {
+            var cut = DateTime.Now - window;
+            var arr = _events.Where(e => e.t >= cut).ToArray();
+            return (arr.Count(e => e.level == 1), arr.Count(e => e.level == 2), arr.Count(e => e.level == 3), arr.Length);
+        }
+    }
 
     public void Start()
     {
@@ -45,6 +69,34 @@ public sealed class NetMonitor
     }
 
     public async Task<Snapshot> CheckOnceAsync(CancellationToken ct, bool fetchGeo = true)
+    {
+        try
+        {
+            return await CheckOnceCoreAsync(ct, fetchGeo);
+        }
+        catch (OperationCanceledException)
+        {
+            // کاربر بررسی را متوقف کرد → این نمونه نباید در ارزیابی/آلارم شمرده شود
+            var prev = Last;
+            var s = prev == null ? new Snapshot() : CloneSnapshot(prev);
+            s.Cancelled = true;
+            s.Level = prev?.Level ?? 0;
+            return s;
+        }
+    }
+
+    private static Snapshot CloneSnapshot(Snapshot p) => new()
+    {
+        Time = DateTime.Now, Intl = p.Intl, Domestic = p.Domestic, Proxy = p.Proxy,
+        DirectGeo = p.DirectGeo, Score = p.Score, Level = p.Level, Metered = p.Metered,
+        GeoAgeSec = p.GeoAgeSec, DomesticOk = p.DomesticOk, DomesticTotal = p.DomesticTotal,
+        DomesticWarn = p.DomesticWarn, BestDomestic = p.BestDomestic, BestDomesticMs = p.BestDomesticMs,
+        Vpn = p.Vpn, VpnCase = p.VpnCase, VpnCountry = p.VpnCountry, VpnIsp = p.VpnIsp, VpnIp = p.VpnIp,
+        VpnProxyType = p.VpnProxyType, VpnProxyHost = p.VpnProxyHost, VpnProxyPort = p.VpnProxyPort,
+        VpnPingMs = p.VpnPingMs, VpnProxyAuth = p.VpnProxyAuth,
+    };
+
+    private async Task<Snapshot> CheckOnceCoreAsync(CancellationToken ct, bool fetchGeo)
     {
         Net.TimeoutMs = Settings.TimeoutMs;
         var snap = new Snapshot { Time = DateTime.Now };
@@ -69,30 +121,45 @@ public sealed class NetMonitor
         snap.Intl.JitterMs = okTimes.Count > 1 ? Math.Abs(cf.ms - gg.ms) : 0;
 
         // ── داخلی (موازی، فقط HEAD) ──
-        var sites = new List<SiteResult>();
-        var tasks = Settings.DomesticSites.Select(async h =>
+        Net.TimeoutMs = Math.Min(Settings.TimeoutMs, 6000);   // سایت‌های داخلی بعضاً کندند؛ ولی نباید کل بررسی را معطل کنند
+        try
         {
-            var r = await Net.OneShotAsync(h, 443, true, "/", ct);
-            return new SiteResult { Host = h, Ok = r.ok, Ms = (int)Math.Max(0, r.ms), Error = r.ok ? "" : (r.err.Length > 0 ? r.err : "timeout") };
-        }).ToArray();
-        var results = await Task.WhenAll(tasks);
-        sites.AddRange(results);
-        snap.Domestic = new DomesticResult
-        {
-            Sites = sites,
-            Ok = sites.Any(s => s.Ok),
-            AvgMs = sites.Where(s => s.Ok).Select(s => (double)s.Ms).DefaultIfEmpty(-1).Average()
-        };
+            var tasks = Settings.DomesticSites.Select(async h =>
+            {
+                var r = await Net.OneShotAsync(h, 443, true, "/", ct);
+                return new SiteResult { Host = h, Ok = r.ok, Ms = (int)Math.Max(0, r.ms), Error = r.ok ? "" : (r.err.Length > 0 ? r.err : "timeout") };
+            }).ToArray();
+            snap.Domestic = new DomesticResult
+            {
+                Sites = (await Task.WhenAll(tasks)).ToList(),
+            };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch { snap.Domestic = new DomesticResult { Sites = new List<SiteResult>() }; }
+        finally { Net.TimeoutMs = Settings.TimeoutMs; }
+
+        snap.Domestic.Ok = snap.Domestic.Sites.Any(s => s.Ok);
+        snap.Domestic.AvgMs = snap.Domestic.Sites.Where(s => s.Ok).Select(s => (double)s.Ms).DefaultIfEmpty(-1).Average();
+        snap.DomesticOk = snap.Domestic.Sites.Count(x => x.Ok);
+        snap.DomesticTotal = snap.Domestic.Sites.Count;
+        snap.DomesticWarn = snap.Domestic.Sites.Count(x => x.Ok && x.Ms > 1500);
+        var best = snap.Domestic.Sites.Where(x => x.Ok).OrderBy(x => x.Ms).FirstOrDefault();
+        if (best != null) { snap.BestDomestic = best.Host; snap.BestDomesticMs = best.Ms; }
 
         // ── Geo مستقیم (کش‌شده) ──
         bool needGeo = fetchGeo && (snap.Intl.Ok || snap.Domestic.Ok) &&
                        (_cachedDirectGeo == null || (DateTime.Now - _lastGeoFetch).TotalSeconds > 45);
         if (needGeo)
         {
-            _cachedDirectGeo = await Net.GetGeoAsync(ct);
-            _lastGeoFetch = DateTime.Now;
+            var g = await Net.GetGeoAsync(ct);
+            if (g != null)
+            {
+                _cachedDirectGeo = g;
+                _lastGeoFetch = DateTime.Now;
+            }
         }
         snap.DirectGeo = _cachedDirectGeo;
+        snap.GeoAgeSec = _cachedDirectGeo == null ? -1 : (int)(DateTime.Now - _lastGeoFetch).TotalSeconds;
 
         // ── پروکسی / فیلترشکن ──
         if (Settings.ProxyEnabled && !string.IsNullOrWhiteSpace(Settings.ProxyHost) && Settings.ProxyPort > 0)
@@ -102,6 +169,11 @@ public sealed class NetMonitor
 
         Evaluate(snap);
         Last = snap;
+        lock (_events)
+        {
+            _events.Enqueue((snap.Time, snap.Level, snap.Vpn));
+            while (_events.Count > 3000) _events.Dequeue();
+        }
         return snap;
     }
 
@@ -113,13 +185,15 @@ public sealed class NetMonitor
             Type = Settings.ProxyType,
             Host = Settings.ProxyHost,
             Port = Settings.ProxyPort,
+            Auth = !string.IsNullOrEmpty(Settings.ProxyUser),
         };
+        string user = Settings.ProxyUser, pass = Settings.ProxyPass;
         var t = new List<double>();
         string lastErr = "";
         for (int i = 0; i < 3; i++)
         {
             var r = await Proxy.HttpsPingAsync(Settings.ProxyType, Settings.ProxyHost, Settings.ProxyPort,
-                "cp.cloudflare.com", "/generate_204", Settings.TimeoutMs, ct);
+                "cp.cloudflare.com", "/generate_204", Settings.TimeoutMs, user, pass, ct);
             if (r.ok) t.Add(r.ms); else lastErr = r.err;
         }
         p.Reachable = t.Count > 0;
@@ -127,7 +201,8 @@ public sealed class NetMonitor
         p.JitterMs = t.Count > 1 ? t.Max() - t.Min() : 0;
         p.Error = lastErr;
         if (p.Reachable)
-            p.ExitGeo = await Proxy.ExitIpAsync(Settings.ProxyType, Settings.ProxyHost, Settings.ProxyPort, Settings.TimeoutMs, ct);
+            p.ExitGeo = await Proxy.ExitIpAsync(Settings.ProxyType, Settings.ProxyHost, Settings.ProxyPort,
+                Settings.TimeoutMs, user, pass, ct);
         return p;
     }
 
@@ -171,6 +246,7 @@ public sealed class NetMonitor
             s.VpnProxyHost = p.Host;
             s.VpnProxyPort = p.Port;
             s.VpnPingMs = p.AvgMs;
+            s.VpnProxyAuth = p.Auth;
 
             if (!p.Reachable)
             {
@@ -194,6 +270,7 @@ public sealed class NetMonitor
             }
             else if (p.ExitGeo != null)
             {
+                // IP مستقیم را نمی‌دانیم؛ ولی خروجی پروکسی که خوانده شد مسیر پروکسی است
                 s.Vpn = VpnStatus.Active;
                 s.VpnCase = VpnCase.ProxyExitChanged;
                 SetGeo(s, p.ExitGeo);
@@ -251,7 +328,7 @@ public sealed class NetMonitor
             {
                 snap = await CheckOnceAsync(ct);
             }
-            catch (OperationCanceledException) { break; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception ex)
             {
                 Log?.Invoke("خطا در بررسی: " + ex.Message);
@@ -260,22 +337,81 @@ public sealed class NetMonitor
 
             SnapshotReady?.Invoke(snap);
 
-            if (prev != null && prev.Level != snap.Level)
+            // ── سطح: debounce (قطعی/بهبودی باید دو نمونه پیوسته تأیید شود) ──
+            if (prev != null && !snap.Cancelled)
             {
-                TransitionOccurred?.Invoke(new Transition
-                {
-                    Time = snap.Time,
-                    FromLevel = prev.Level,
-                    ToLevel = snap.Level,
-                    Kind = Transition.KindOf(prev.Level, snap.Level),
-                    Snapshot = snap
-                });
+                var levelEvent = DebounceLevel(snap, prev);
+                if (levelEvent != null) TransitionOccurred?.Invoke(levelEvent);
+
+                // ── فیلترشکن: تغییر وضعیت هم رویداد است (فعال ↔ وصل نیست) ──
+                var vpnEvent = ProxyTransition(snap, prev);
+                if (vpnEvent != null) TransitionOccurred?.Invoke(vpnEvent);
             }
 
             int delay = snap.Level == 1 ? Settings.CheckIntervalSec : Settings.FastIntervalSec;
             if (snap.Metered) delay = Math.Max(delay, Settings.CheckIntervalSec * 2);
             await SafeDelay(delay * 1000, ct);
         }
+    }
+
+    /// <summary>
+    /// سطح خام هر بررسی، در صورت تداوم، به سطح «گزارش‌شده» تبدیل می‌شود.
+    /// خروجی null = تغییر قابل -گزارشی نیست.
+    /// </summary>
+    internal Transition? DebounceLevel(Snapshot snap, Snapshot prev)
+    {
+        int raw = snap.Level;
+        if (_committedLevel < 0) _committedLevel = prev.Level;
+
+        if (raw == _committedLevel) { _pendingLevel = -1; _pendingCount = 0; return null; }
+
+        if (raw != _pendingLevel) { _pendingLevel = raw; _pendingCount = 1; }
+        else _pendingCount++;
+
+        // قطع/هشدار: باید «۲ نمونه پیوسته» تأیید شود تا نویز شبکه و تایم‌اوتِ گذرا آلارم نسازد.
+        // برگشت به سالم: فوری اعلام می‌شود (کاربر نباید برای خبر خوب صبر کند).
+        int need = raw == 1 ? 1 : 2;
+        if (_pendingCount < need) return null;
+
+        // «از» همان سطحِ گزارش‌شده‌ی قبلی است، نه سطح خامِ نمونه‌ی قبل
+        // (وگرنه ۱→۳ بعد از دو نمونه، به‌اشتباه ۳→۳ و PartialDown ثبت می‌شد)
+        int from = _committedLevel;
+        _committedLevel = raw;
+        _pendingLevel = -1; _pendingCount = 0;
+        return new Transition
+        {
+            Time = snap.Time,
+            FromLevel = from,
+            ToLevel = raw,
+            Kind = Transition.KindOf(from, raw),
+            Snapshot = snap
+        };
+    }
+
+    private Transition? ProxyTransition(Snapshot snap, Snapshot prev)
+    {
+        if (snap.Proxy == null && prev.Proxy == null) return null;
+        var cur = snap.Vpn;
+        var old = prev.Vpn;
+        if (cur == old) { _proxyFailStreak = 0; return null; }
+
+        // قطع پروکسی: فقط بعد از ۲ شکست پیاپی (کلاینت فیلترشکن ممکن است لحظه‌ای ری‌استارت شود)
+        if (cur == VpnStatus.NotWorking && snap.VpnCase == VpnCase.ProxyUnreachable)
+        {
+            _proxyFailStreak++;
+            if (_proxyFailStreak < 2) return null;
+        }
+        else _proxyFailStreak = 0;
+
+        _reportedVpn = cur;
+        return new Transition
+        {
+            Time = snap.Time,
+            FromLevel = prev.Level,
+            ToLevel = snap.Level,
+            Kind = cur == VpnStatus.Active ? TransitionKind.VpnUp : TransitionKind.VpnDown,
+            Snapshot = snap
+        };
     }
 
     private static async Task SafeDelay(int ms, CancellationToken ct)

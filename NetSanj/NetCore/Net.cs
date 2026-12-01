@@ -28,8 +28,17 @@ public static class Net
         public Stream Stream = null!;
         public string Bad = "";          // اگر اتصال کهنه باشد، این پر می‌شود
         public double Rtt = -1;          // آخرین زمان پاسخ کامل
-        public void Dispose() { try { Stream?.Dispose(); } catch { } try { Tcp?.Dispose(); } catch { } }
+        public DateTime LastUsedUtc = DateTime.UtcNow;
+        public readonly SemaphoreSlim Lock = new(1, 1);   // یک درخواست در هر لحظه روی هر اتصال
+        public void Dispose()
+        {
+            try { Stream?.Dispose(); } catch { }
+            try { Tcp?.Dispose(); } catch { }
+        }
     }
+
+    /// <summary>اتصال‌های بی‌استفاده بیش از این مدت نگه داشته نمی‌شوند (برخی سرورها نگه‌داری طولانی را می‌بندند)</summary>
+    private static readonly TimeSpan IdleLimit = TimeSpan.FromMinutes(2);
 
     private static readonly Dictionary<string, Conn> Pool = new();
     private static readonly object Gate = new();
@@ -48,7 +57,7 @@ public static class Net
 
     private static async Task<Conn?> GetConnAsync(string host, int port, bool tls, CancellationToken ct)
     {
-        string key = (tls ? "https://" : "http://") + host + ":" + port;
+        string key = ConnKey(tls, host, port);
         Conn? c = null;
         lock (Gate) Pool.TryGetValue(key, out c);
 
@@ -58,23 +67,21 @@ public static class Net
             try { alive = !(c.Tcp.Client.Poll(0, SelectMode.SelectRead) && c.Tcp.Client.Available == 0); }
             catch { alive = false; }
             if (alive) return c;
-            lock (Gate) Pool.Remove(key);
-            c.Dispose();
+            Retire(key, c);
         }
         else if (c != null && c.Bad != "")
         {
-            lock (Gate) Pool.Remove(key);
-            c.Dispose();
+            Retire(key, c);
             Interlocked.Increment(ref _badCount);
         }
 
         var tcp = new TcpClient { NoDelay = true };
+        var conn = new Conn { Tcp = tcp };
         try
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeoutMs);
             await tcp.ConnectAsync(host, port, cts.Token);
-            // تشخیص اتصال حجم‌دار برای پورت 443 (اگر سیستم پشتیبانی کند)
             try { tcp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); } catch { }
 
             Stream stream = tcp.GetStream();
@@ -86,29 +93,62 @@ public static class Net
                 await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = host }, cts2.Token);
                 stream = ssl;
             }
+            conn.Stream = stream;
 
-            var conn = new Conn { Tcp = tcp, Stream = stream };
+            // اتصال همیشه در استخر ثبت می‌شود تا نگه‌دارنده (Lock) مشترک باشد و دو بررسی هم‌زمان
+            // روی یک اتصال ننویسند (در استخر نبودنِ موقتِ یک اتصالِ در حال استفاده = خرابی داده)
             lock (Gate) Pool[key] = conn;
             return conn;
         }
         catch
         {
-            tcp.Dispose();
+            conn.Dispose();
             return null;
         }
     }
 
-    /// <summary>درخواست HTTP روی اتصال دائمی؛ خروجی: موفق/خطا + زمان کل</summary>
+    private static string ConnKey(bool tls, string host, int port) =>
+        (tls ? "https://" : "http://") + host + ":" + port;
+
+    /// <summary>اتصال را از استخر برمی‌دارد و می‌بندد (بقیه اتصال‌ها دست‌نخورده می‌مانند)</summary>
+    private static void Retire(string key, Conn conn)
+    {
+        bool ours = false;
+        lock (Gate)
+        {
+            if (Pool.TryGetValue(key, out var cur) && ReferenceEquals(cur, conn))
+            {
+                Pool.Remove(key);
+                ours = true;
+            }
+        }
+        if (ours) conn.Dispose();
+    }
+
+    /// <summary>اتصالِ بیمار را کنار می‌گذارد؛ اتصال تازه‌ی هم‌زمان (در صورت وجود) دست‌نخورده می‌ماند</summary>
+    private static void DropConn(string key, Conn conn, string reason)
+    {
+        conn.Bad = reason;
+        Retire(key, conn);
+    }
+
     public static async Task<(bool ok, double ms, string err)> HttpPingAsync(
         string host, int port, bool tls, string path, CancellationToken ct)
     {
+        string key = ConnKey(tls, host, port);
         try
         {
             var conn = await GetConnAsync(host, port, tls, ct);
             if (conn == null) return (false, -1, "اتصال برقرار نشد");
 
+            if (!await conn.Lock.WaitAsync(TimeoutMs, ct))
+            {
+                Retire(key, conn);
+                return (false, -1, "اتصال مشغول");
+            }
+
             var sw = Stopwatch.StartNew();
-            string req = $"HEAD {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: NetSanj/1.0\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n";
+            string req = $"HEAD {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: NetSanj/1.2\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n";
 
             try
             {
@@ -120,17 +160,27 @@ public static class Net
 
                 var status = await ReadStatusAsync(conn, cts.Token);
                 sw.Stop();
-                if (status.Ok) { conn.Rtt = sw.Elapsed.TotalMilliseconds; return (true, sw.Elapsed.TotalMilliseconds, ""); }
+                if (status.Ok)
+                {
+                    // اگر سرور برخلاف HEAD بدنه فرستاده باشد، باید کامل تخلیه شود؛ وگرنه پاسخ بعدی روی همین اتصال خراب می‌شود
+                    if (!await DrainBodyAsync(conn, status, cts.Token))
+                        Retire(key, conn);   // اندازه‌گیری معتبر است؛ فقط اتصال دیگر قابل استفاده مجدد نیست
+                    conn.Rtt = sw.Elapsed.TotalMilliseconds;
+                    conn.LastUsedUtc = DateTime.UtcNow;
+                    return (true, sw.Elapsed.TotalMilliseconds, "");
+                }
 
-                conn.Bad = status.Err;
-                ResetPool();
+                DropConn(key, conn, status.Err);
                 return (false, -1, status.Err);
             }
             catch
             {
-                conn.Bad = "قطع";
-                ResetPool();
+                DropConn(key, conn, "قطع");
                 return (false, -1, "قطعی/تایم‌اوت");
+            }
+            finally
+            {
+                try { conn.Lock.Release(); } catch { }
             }
         }
         catch (Exception ex)
@@ -148,28 +198,68 @@ public static class Net
         return -1;
     }
 
-    private static async Task<(bool Ok, string Err)> ReadStatusAsync(Conn conn, CancellationToken ct)
+    private readonly record struct HttpStatus(bool Ok, string Err, string Head, int BodyInBuf);
+
+    /// <summary>خواندن هدر پاسخ (حداکثر ۱۶ کیلوبایت) تا انتهای \r\n\r\n + بایت‌های اضافی بدنه که همراه هدر آمده‌اند</summary>
+    private static async Task<HttpStatus> ReadStatusAsync(Conn conn, CancellationToken ct)
     {
-        // خواندن هدر پاسخ (حداکثر ۱۶ کیلوبایت) تا انتهای \r\n\r\n
         var buf = new byte[16384];
         int total = 0;
         while (true)
         {
             int n = await conn.Stream.ReadAsync(buf.AsMemory(total), ct);
-            if (n <= 0) return (false, "اتصال بسته شد");
+            if (n <= 0) return new HttpStatus(false, "اتصال بسته شد", "", 0);
             total += n;
             int idx = HeaderEndIndex(buf, total);
             if (idx >= 0)
             {
                 string head = Encoding.ASCII.GetString(buf, 0, idx);
                 int sp = head.IndexOf(' ');
-                if (sp < 0) return (false, "پاسخ نامعتبر");
-                if (!int.TryParse(head.AsSpan(sp + 1, 3), out int code)) return (false, "پاسخ نامعتبر");
-                return (code is >= 200 and < 400, code is >= 200 and < 400 ? "" : "HTTP " + code);
+                if (sp < 0) return new HttpStatus(false, "پاسخ نامعتبر", head, 0);
+                if (!int.TryParse(head.AsSpan(sp + 1, 3), out int code)) return new HttpStatus(false, "پاسخ نامعتبر", head, 0);
+                bool ok = code is >= 200 and < 400;
+                return new HttpStatus(ok, ok ? "" : "HTTP " + code, head, total - (idx + 4));
             }
-            if (total == buf.Length) return (false, "پاسخ بیش از حد بزرگ");
+            if (total == buf.Length) return new HttpStatus(false, "پاسخ بیش از حد بزرگ", "", 0);
         }
     }
+
+    /// <summary>
+    /// پاسخ را کامل مصرف می‌کند تا اتصال keep-alive برای درخواست بعدی سالم بماند.
+    /// false = اتصال قابل استفاده مجدد نیست.
+    /// </summary>
+    private static async Task<bool> DrainBodyAsync(Conn conn, HttpStatus st, CancellationToken ct)
+    {
+        // پاسخ به HEAD نباید بدنه داشته باشد؛ هر بایت اضافی فقط آلودگیِ درخواست بعدی است
+        if (st.BodyInBuf > 0) return false;
+
+        // اگر سرور بدنه اعلام کرده باشد، اتصال را دور می‌ریزیم
+        if (ContentLength(st.Head) > 0) return false;
+        if (IsChunked(st.Head)) return false;
+
+        // اگر سرور Connection: close داده، برای درخواست بعدی مرده است
+        if (st.Head.Contains("connection: close", StringComparison.OrdinalIgnoreCase)) return false;
+
+        // اطمینان از اینکه هیچ بایت اضافیِ بدنه در بافر سوکت باقی نمانده
+        try
+        {
+            if (conn.Tcp.Client.Poll(120_000, SelectMode.SelectRead) && conn.Tcp.Client.Available > 0)
+                return false;
+        }
+        catch { return false; }
+
+        await Task.CompletedTask;
+        return true;
+    }
+
+    private static int ContentLength(string head)
+    {
+        var m = Regex.Match(head, @"\r\nContent-Length:\s*(\d+)", RegexOptions.IgnoreCase);
+        return m.Success && int.TryParse(m.Groups[1].Value, out int v) ? v : -1;
+    }
+
+    private static bool IsChunked(string head) =>
+        head.Contains("Transfer-Encoding: chunked", StringComparison.OrdinalIgnoreCase);
 
     // ───────────── مدل بدون اتصال (برای مقاصد گوناگون) ─────────────
 
@@ -220,189 +310,251 @@ public static class Net
 
     // ───────────── IP و کشور (بدون TLS → سبک‌ترین حالت) ─────────────
 
-    /// <summary>اطلاعات IP از ip-api.com (HTTP بدون TLS، پاسخ ~۴۰۰ بایت). حالت fallback: ipinfo.io</summary>
+    // ip-api رایگان بعد از چند درخواست پیاپی 429 می‌دهد؛ یک مکث کوتاه کمک می‌کند
+    private static int _geoBackoffMs;
+
+    private static string[] GeoFields =>
+    [
+        "status,country,countryCode,city,isp,org,as,proxy,hosting,query"
+    ];
+
+    /// <summary>اطلاعات IP از ip-api.com (HTTP بدون TLS، پاسخ ~۴۰۰ بایت). حالت fallback: ipinfo.io / cloudflare+ipwho.is</summary>
     public static async Task<GeoInfo?> GetGeoAsync(CancellationToken ct)
     {
-        var viaHttp = await GetGeoHttpAsync("ip-api.com", "/json/?fields=status,country,countryCode,city,isp,org,as,proxy,hosting,query", ct);
-        if (viaHttp != null) return viaHttp;
+        if (_geoBackoffMs > 0) await Task.Delay(_geoBackoffMs, ct);
 
-        var viaHttps = await GetGeoHttpsAsync("ipinfo.io", "/json", ct);
-        return viaHttps;
+        var viaHttp = await GetGeoHttpAsync("ip-api.com", "/json/?fields=" + GeoFields[0], ct);
+        if (viaHttp != null) { _geoBackoffMs = 0; return viaHttp; }
+
+        // فالبک ۱: ipwho.is روی TLS (برای وقتی که ip-api فیلتر/شلوغ است)
+        var viaIpwho = await GetGeoJsonTlsAsync("ipwho.is", "/?fields=ip,country,country_code,city,connection", GeoSource.IpWhoIs, ct);
+        if (viaIpwho != null) return viaIpwho;
+
+        // فالبک ۲: ipinfo.io روی TLS
+        var viaHttps = await GetGeoJsonTlsAsync("ipinfo.io", "/json", GeoSource.IpInfo, ct);
+        if (viaHttps != null) return viaHttps;
+
+        _geoBackoffMs = Math.Min(15000, Math.Max(2000, _geoBackoffMs * 2));
+        return null;
     }
 
     private static async Task<GeoInfo?> GetGeoHttpAsync(string host, string path, CancellationToken ct)
     {
         try
         {
-            using var tcp = new TcpClient();
+            using var tcp = new TcpClient { NoDelay = true };
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(Math.Max(TimeoutMs, 6000));
             await tcp.ConnectAsync(host, 80, cts.Token);
             var s = tcp.GetStream();
-            string req = $"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: NetSanj/1.0\r\nAccept: application/json\r\nConnection: close\r\n\r\n";
-            var data = Encoding.ASCII.GetBytes(req);
-            await s.WriteAsync(data, cts.Token);
+            string req = $"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: NetSanj/1.2\r\nAccept: application/json\r\nConnection: close\r\n\r\n";
+            await s.WriteAsync(Encoding.ASCII.GetBytes(req), cts.Token);
             await s.FlushAsync(cts.Token);
 
-            var ms = new MemoryStream();
-            var buf = new byte[8192];
-            while (ms.Length < 256 * 1024)
-            {
-                int n = await s.ReadAsync(buf, cts.Token);
-                if (n <= 0) break;
-                ms.Write(buf, 0, n);
-                if (ContainsBodyEnd(ms)) break;
-            }
-            string text = Encoding.UTF8.GetString(ms.ToArray());
-            int bodyStart = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-            if (bodyStart < 0) return null;
-            string body = text[(bodyStart + 4)..];
-
-            var g = GeoInfo.ParseIpApi(body);
-            return g;
+            string? body = await ReadHttpBodyAsync(s, 64 * 1024, cts.Token);
+            return body == null ? null : GeoInfo.ParseIpApi(body);
         }
         catch { return null; }
     }
 
-    private static async Task<GeoInfo?> GetGeoHttpsAsync(string host, string path, CancellationToken ct)
+    private enum GeoSource { IpApi, IpInfo, IpWhoIs }
+
+    private static async Task<GeoInfo?> GetGeoJsonTlsAsync(string host, string path, GeoSource src, CancellationToken ct)
     {
         try
         {
-            using var tcp = new TcpClient();
+            using var tcp = new TcpClient { NoDelay = true };
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(Math.Max(TimeoutMs, 8000));
             await tcp.ConnectAsync(host, 443, cts.Token);
             var ssl = new SslStream(tcp.GetStream(), false);
             await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = host }, cts.Token);
-            string req = $"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: NetSanj/1.0\r\nAccept: application/json\r\nConnection: close\r\n\r\n";
-            var data = Encoding.ASCII.GetBytes(req);
-            await ssl.WriteAsync(data, cts.Token);
+            string req = $"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: NetSanj/1.2\r\nAccept: application/json\r\nConnection: close\r\n\r\n";
+            await ssl.WriteAsync(Encoding.ASCII.GetBytes(req), cts.Token);
             await ssl.FlushAsync(cts.Token);
 
-            var ms = new MemoryStream();
-            var buf = new byte[8192];
-            while (ms.Length < 256 * 1024)
+            string? body = await ReadHttpBodyAsync(ssl, 64 * 1024, cts.Token);
+            if (body == null) return null;
+            return src switch
             {
-                int n = await ssl.ReadAsync(buf, cts.Token);
-                if (n <= 0) break;
-                ms.Write(buf, 0, n);
-                if (ContainsBodyEnd(ms)) break;
-            }
-            string text = Encoding.UTF8.GetString(ms.ToArray());
-            int bodyStart = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-            if (bodyStart < 0) return null;
-            return GeoInfo.ParseIpInfo(text[(bodyStart + 4)..]);
+                GeoSource.IpWhoIs => GeoInfo.ParseIpWhoIs(body),
+                _ => GeoInfo.ParseIpInfo(body)
+            };
         }
         catch { return null; }
     }
 
-    private static bool ContainsBodyEnd(MemoryStream ms)
+    /// <summary>بدنه یک پاسخ HTTP را تا «پایانِ قابل تشخیص» می‌خواند. اگر سرور keep-alive بماند، از read-timeout کوتاه استفاده می‌شود.</summary>
+    private static async Task<string?> ReadHttpBodyAsync(Stream s, int maxBytes, CancellationToken ct)
     {
-        if (ms.Length < 8) return false;
-        var arr = ms.GetBuffer();
-        int len = (int)ms.Length;
-        // اگر هدر تمام شده باشد و بدنه JSON پایانیِ } داشته باشد یا Content-Length پر شده باشد
-        if (!(arr[0] == 'H' && arr[1] == 'T')) return false;
-        string head = Encoding.ASCII.GetString(arr, 0, Math.Min(len, 2048));
-        int hb = head.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-        if (hb < 0) return false;
-        int match = Regex.Match(head[..hb], @"Content-Length:\s*(\d+)", RegexOptions.IgnoreCase).Success
-            ? int.Parse(Regex.Match(head[..hb], @"Content-Length:\s*(\d+)", RegexOptions.IgnoreCase).Groups[1].Value) : -1;
-        int bodyLen = len - (hb + 4);
-        if (match >= 0) return bodyLen >= match;
-        return bodyLen > 2 && arr[len - 1] == '}';
+        var ms = new MemoryStream();
+        var buf = new byte[8192];
+        int headEnd = -1;
+        long contentLength = -1;
+        bool chunked = false;
+        while (ms.Length < maxBytes)
+        {
+            int n;
+            if (headEnd >= 0)
+            {
+                // خواندن بدنه با مهلت کوتاه: اگر Content-Length مشخص است همان را می‌خوانیم،
+                // وگرنه تا بسته شدن اتصال یا ۱ ثانیه سکوت
+                using var shortCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                shortCts.CancelAfter(contentLength < 0 ? 1200 : 4000);
+                try { n = await s.ReadAsync(buf, shortCts.Token); }
+                catch (OperationCanceledException) when (contentLength < 0) { break; }
+            }
+            else
+            {
+                n = await s.ReadAsync(buf, ct);
+            }
+
+            if (n <= 0) break;
+            ms.Write(buf, 0, n);
+
+            if (headEnd < 0)
+            {
+                var arr = ms.GetBuffer();
+                int idx = HeaderEndIndex(arr, (int)ms.Length);
+                if (idx < 0) continue;
+                headEnd = idx + 4;
+                string head = Encoding.ASCII.GetString(arr, 0, idx);
+                var m = Regex.Match(head, @"\r\nContent-Length:\s*(\d+)", RegexOptions.IgnoreCase);
+                if (m.Success && long.TryParse(m.Groups[1].Value, out long cl)) contentLength = cl;
+                chunked = head.Contains("Transfer-Encoding: chunked", StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (headEnd >= 0 && contentLength >= 0 && ms.Length - headEnd >= contentLength) break;
+        }
+
+        if (headEnd < 0) return null;
+        var bufArr = ms.GetBuffer();
+        int blen = (int)ms.Length - headEnd;
+        if (blen <= 0) return null;
+        string body = Encoding.UTF8.GetString(bufArr, headEnd, blen);
+        if (contentLength >= 0 && blen > contentLength)
+            body = body[..(int)contentLength];
+        return body.TrimEnd('\r', '\n', '\0', ' ');
     }
 
     // ───────────── تست سرعت (فقط با کلیک کاربر) ─────────────
 
     public static async Task<double> SpeedDownAsync(int mb, CancellationToken ct, IProgress<double>? progress = null)
     {
-        long bytes = Math.Max(1, mb) * 1024L * 1024L;
-        using var tcp = new TcpClient();
+        long want = Math.Max(1, mb) * 1024L * 1024L;
+        using var tcp = new TcpClient { NoDelay = true };
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(45000);
+        cts.CancelAfter(60000);
         await tcp.ConnectAsync("speed.cloudflare.com", 443, cts.Token);
         var ssl = new SslStream(tcp.GetStream(), false);
         await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "speed.cloudflare.com" }, cts.Token);
 
-        string req = $"GET /__down?bytes={bytes} HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: NetSanj/1.0\r\nAccept: */*\r\nConnection: close\r\n\r\n";
+        // سرور ممکن است بیشتر از درخواست بفرستد؛ به همین دلیل با Content-Length سقف می‌گذاریم
+        long bodyRoom = 0;
+        string req = $"GET /__down?bytes={want} HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: NetSanj/1.2\r\nAccept: */*\r\nConnection: close\r\n\r\n";
         var sw = Stopwatch.StartNew();
+        double firstByteMs = -1;
         await ssl.WriteAsync(Encoding.ASCII.GetBytes(req), cts.Token);
         await ssl.FlushAsync(cts.Token);
 
         var buf = new byte[65536];
         long received = 0;
-        int headSkip = 0;
-        bool headDone = false;
         var headAcc = new MemoryStream();
-        double firstByteMs = -1;
+        bool headDone = false;
+        long lastReportTicks = 0;
 
-        while (received < bytes)
+        while (received < want)
         {
             int n = await ssl.ReadAsync(buf.AsMemory(0, buf.Length), cts.Token);
             if (n <= 0) break;
+
             if (!headDone)
             {
                 headAcc.Write(buf, 0, n);
-                string h = Encoding.ASCII.GetString(headAcc.ToArray());
-                int hb = h.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-                if (hb < 0 && headAcc.Length < 4096) continue;
-                if (hb < 0) break;
+                var acc = headAcc.GetBuffer();
+                int accLen = (int)headAcc.Length;
+                int hb = HeaderEndIndex(acc, accLen);
+                if (hb < 0)
+                {
+                    if (accLen < 32768) continue;
+                    break; // هدر بیش از حد بزرگ
+                }
                 headDone = true;
                 firstByteMs = sw.Elapsed.TotalMilliseconds;
                 int headerBytes = hb + 4;
-                int bodyInFirst = (int)headAcc.Length - headerBytes;
-                received += Math.Max(0, Math.Min(bodyInFirst, n));
-                headSkip = headerBytes;
+                string head = Encoding.ASCII.GetString(acc, 0, hb);
+                long cl = -1;
+                var m = Regex.Match(head, @"\r\nContent-Length:\s*(\d+)", RegexOptions.IgnoreCase);
+                if (m.Success && long.TryParse(m.Groups[1].Value, out long cv)) cl = cv;
+                bodyRoom = cl > 0 ? cl : want;
+                received += Math.Max(0, accLen - headerBytes);
             }
             else received += n;
 
-            if (firstByteMs < 0) firstByteMs = sw.Elapsed.TotalMilliseconds;
-            if (progress != null && sw.ElapsedMilliseconds > 150)
-                progress.Report(received / Math.Max(0.001, sw.Elapsed.TotalSeconds));
+            long cap = Math.Min(want, bodyRoom);
+            if (received > cap) received = cap;
+
+            if (progress != null)
+            {
+                long now = sw.ElapsedTicks;
+                if (now - lastReportTicks > Stopwatch.Frequency / 4)   // حداکثر ۴ بار در ثانیه
+                {
+                    lastReportTicks = now;
+                    progress.Report(received / Math.Max(0.001, sw.Elapsed.TotalSeconds));
+                }
+            }
         }
         sw.Stop();
+
         if (received <= 0) return 0;
-        if (firstByteMs > 120) sw = Stopwatch.StartNew(); // حذف زمان انتظار اول
-        double secs = Math.Max(0.05, sw.Elapsed.TotalSeconds);
+        // حذف زمان انتظار اولین بایت (تقریب RTT) از مخرج
+        double ms = sw.Elapsed.TotalMilliseconds - Math.Max(0, Math.Min(firstByteMs, 500));
+        double secs = Math.Max(0.05, ms / 1000.0);
         return received / secs; // بایت بر ثانیه
     }
 
     public static async Task<double> SpeedUpAsync(int mb, CancellationToken ct, IProgress<double>? progress = null)
     {
         long bytes = Math.Max(1, mb) * 1024L * 1024L;
-        using var tcp = new TcpClient();
+        using var tcp = new TcpClient { NoDelay = true };
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(45000);
+        cts.CancelAfter(60000);
         await tcp.ConnectAsync("speed.cloudflare.com", 443, cts.Token);
         var ssl = new SslStream(tcp.GetStream(), false);
         await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "speed.cloudflare.com" }, cts.Token);
 
-        string head = "POST /__up HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: NetSanj/1.0\r\nContent-Type: application/octet-stream\r\n" +
+        string head = "POST /__up HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: NetSanj/1.2\r\nContent-Type: application/octet-stream\r\n" +
                       $"Content-Length: {bytes}\r\nConnection: close\r\n\r\n";
         await ssl.WriteAsync(Encoding.ASCII.GetBytes(head), cts.Token);
         await ssl.FlushAsync(cts.Token);
 
         var chunk = new byte[65536];
-        var rnd = new Random(42);
-        rnd.NextBytes(chunk);
+        new Random(42).NextBytes(chunk);
         long sent = 0;
         var sw = Stopwatch.StartNew();
+        long lastReportTicks = 0;
         while (sent < bytes)
         {
             int len = (int)Math.Min(chunk.Length, bytes - sent);
             await ssl.WriteAsync(chunk.AsMemory(0, len), cts.Token);
             sent += len;
-            if (progress != null && sw.ElapsedMilliseconds > 150)
-                progress.Report(sent / Math.Max(0.001, sw.Elapsed.TotalSeconds));
+            if (progress != null)
+            {
+                long now = sw.ElapsedTicks;
+                if (now - lastReportTicks > Stopwatch.Frequency / 4)
+                {
+                    lastReportTicks = now;
+                    progress.Report(sent / Math.Max(0.001, sw.Elapsed.TotalSeconds));
+                }
+            }
         }
         await ssl.FlushAsync(cts.Token);
-        // خواندن پاسخ
+        // خواندن پاسخ سرور (اختیاری)
         try
         {
             var buf = new byte[4096];
             using var cts2 = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts2.CancelAfter(4000);
+            cts2.CancelAfter(5000);
             await ssl.ReadAsync(buf, cts2.Token);
         }
         catch { }
@@ -412,8 +564,31 @@ public static class Net
 
     // ───────────── اتصال حجم‌دار (Metered) ─────────────
 
+    /// <summary>
+    /// تشخیص اتصال حجم‌دار: اول از API رسمی ویندوز (NetworkInformation.GetInternetConnectionProfile)،
+    /// و اگر در دسترس نبود، heuristic قبلی (Cost نوع Variable/Fixed).
+    /// </summary>
     public static bool IsMetered()
     {
+#if WINDOWS10_0_19041_OR_GREATER
+        if (OperatingSystem.IsWindows() && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
+        {
+            try
+            {
+                var profile = Windows.Networking.Connectivity.NetworkInformation.GetInternetConnectionProfile();
+                if (profile != null)
+                {
+                    var cost = profile.GetConnectionCost();
+                    if (cost != null && (cost.NetworkCostType == Windows.Networking.Connectivity.NetworkCostType.Fixed ||
+                                         cost.NetworkCostType == Windows.Networking.Connectivity.NetworkCostType.Variable))
+                        return true;
+                    return false;   // پروفایل موجود است و حجم‌دار نیست → قطعی
+                }
+            }
+            catch { /* به heuristic پایین می‌افتیم */ }
+        }
+#endif
+
         try
         {
             foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
@@ -423,22 +598,18 @@ public static class Net
                 bool hasV4 = ni.GetIPProperties().UnicastAddresses.Any(a => a.Address.AddressFamily == AddressFamily.InterNetwork);
                 if (!hasV4) continue;
 
-                if (OperatingSystem.IsWindows())
+                try
                 {
-                    try
+                    var props = ni.GetIPProperties();
+                    dynamic? cost = props.GetType().GetProperty("Cost")?.GetValue(props);
+                    if (cost != null)
                     {
-                        var props = ni.GetIPProperties();
-                        // Windows 8+ : CostType (Unrestricted=0, Fixed=1, Variable=2)
-                        dynamic? cost = props.GetType().GetProperty("Cost")?.GetValue(props);
-                        if (cost != null)
-                        {
-                            string cs = cost.ToString() ?? "";
-                            if (cs.Contains("Variable", StringComparison.OrdinalIgnoreCase) ||
-                                cs.Contains("Fixed", StringComparison.OrdinalIgnoreCase)) return true;
-                        }
+                        string cs = cost.ToString() ?? "";
+                        if (cs.Contains("Variable", StringComparison.OrdinalIgnoreCase) ||
+                            cs.Contains("Fixed", StringComparison.OrdinalIgnoreCase)) return true;
                     }
-                    catch { }
                 }
+                catch { }
             }
         }
         catch { }
@@ -482,6 +653,39 @@ public sealed class GeoInfo
                 Asn = Str(r, "as"),
                 IsProxy = Bool(r, "proxy"),
                 IsHosting = Bool(r, "hosting"),
+            };
+        }
+        catch { return null; }
+    }
+
+    /// <summary>ipwho.is: { success, ip, country, country_code, city, connection { isp, org, asn } }</summary>
+    public static GeoInfo? ParseIpWhoIs(string json)
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            var r = doc.RootElement;
+            if (r.TryGetProperty("success", out var ok) && ok.ValueKind == System.Text.Json.JsonValueKind.False) return null;
+            string ip = Str(r, "ip");
+            if (string.IsNullOrEmpty(ip)) return null;
+            string isp = "", org = "", asn = "";
+            if (r.TryGetProperty("connection", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.Object)
+            {
+                isp = Str(c, "isp");
+                org = Str(c, "org");
+                asn = Str(c, "asn");
+                if (asn.Length > 0 && !asn.StartsWith("AS", StringComparison.OrdinalIgnoreCase)) asn = "AS" + asn;
+            }
+            return new GeoInfo
+            {
+                Source = "ipwho.is",
+                Ip = ip,
+                Country = Str(r, "country"),
+                CountryCode = Str(r, "country_code"),
+                City = Str(r, "city"),
+                Isp = isp,
+                Org = org.Length > 0 ? org : isp,
+                Asn = asn,
             };
         }
         catch { return null; }
