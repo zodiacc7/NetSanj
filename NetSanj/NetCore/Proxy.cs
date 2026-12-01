@@ -64,12 +64,16 @@ public static class Proxy
             {
                 if (!hasUser) throw new IOException("SOCKS5: پروکسی احراز هویت می‌خواهد ولی کاربر/رمز خالی است");
 
+                // RFC 1929: VER | ULEN | UNAME | PLEN | PASSWD  (ترتیب مهم است!)
                 var ub = Encoding.UTF8.GetBytes(user);
                 var pb = Encoding.UTF8.GetBytes(pass);
-                var auth = new byte[3 + ub.Length + pb.Length];
-                auth[0] = 0x01; auth[1] = (byte)Math.Min(ub.Length, 255); auth[2] = (byte)Math.Min(pb.Length, 255);
-                Array.Copy(ub, 0, auth, 3, Math.Min(ub.Length, 255));
-                Array.Copy(pb, 0, auth, 3 + Math.Min(ub.Length, 255), Math.Min(pb.Length, 255));
+                int ulen = Math.Min(ub.Length, 255), plen = Math.Min(pb.Length, 255);
+                var auth = new byte[3 + ulen + plen];
+                auth[0] = 0x01;
+                auth[1] = (byte)ulen;
+                Array.Copy(ub, 0, auth, 2, ulen);
+                auth[2 + ulen] = (byte)plen;
+                Array.Copy(pb, 0, auth, 3 + ulen, plen);
                 await s.WriteAsync(auth, cts.Token);
                 await s.FlushAsync(cts.Token);
 

@@ -373,8 +373,10 @@ public sealed class NetMonitor
         int need = raw == 1 ? 1 : 2;
         if (_pendingCount < need) return null;
 
+        // «از» همان سطحِ گزارش‌شده‌ی قبلی است، نه سطح خامِ نمونه‌ی قبل
+        // (وگرنه ۱→۳ بعد از دو نمونه، به‌اشتباه ۳→۳ و PartialDown ثبت می‌شد)
+        int from = _committedLevel;
         _committedLevel = raw;
-        int from = prev.Level;
         _pendingLevel = -1; _pendingCount = 0;
         return new Transition
         {

@@ -65,6 +65,7 @@ internal static class Program
         await Test("Proxy: SOCKS5 با رمز غلط → خطای روشن", SocksAuthWrong);
         await Test("Proxy: HTTP CONNECT با Basic Auth", HttpConnectBasic);
         await Test("Proxy: HTTP CONNECT بدون نیاز به Auth", HttpConnectNoAuth);
+        await Test("Proxy: پروکسیِ نیازمند احراز هویت، درخواست بی‌اعتبار را رد می‌کند", HttpAuthRequired);
         await Test("Monitor: debounce قطعی (۲ نمونه) و بهبودی فوری", DebounceLogic);
         await Test("Monitor: قطعی گذرای یک‌نمونه‌ای آلارم نمی‌سازد", DebounceTransient);
         await Test("Geo: تجزیه JSON هر سه منبع", GeoParsing);
@@ -652,8 +653,9 @@ internal static class Program
         await using var px = new TestProxyServer("SOCKS5", requireAuth: true, "user1", "s3cret");
         px.Start();
         var r = await ConnectVia("SOCKS5", px, "user1", "wrong");
-        Assert(!r.ok, "must fail with wrong password");
+        Assert(px.SawAuth, "proxy did not receive the username/password sub-negotiation");
         Assert(!px.AuthAccepted, "server should have rejected the credentials");
+        Assert(!r.ok, "must fail with wrong password");
         Assert(r.err.Contains("نام کاربری") || r.err.Contains("رمز"), "unclear error: " + r.err);
     }
 
@@ -667,6 +669,16 @@ internal static class Program
         var expected = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("user2:hunter2"));
         Assert(px.AuthHeader?.Trim() == expected, "wrong Basic header: " + (px.AuthHeader ?? "null"));
         Assert(exit != null, "authenticated HTTP CONNECT should reach the target");
+    }
+
+    private static async Task HttpAuthRequired()
+    {
+        await using var px = new TestProxyServer("HTTP", requireAuth: true, "user2", "hunter2");
+        px.Start();
+        var r = await ConnectVia("HTTP", px, "", "");
+        Assert(!r.ok, "must fail without credentials");
+        Assert(r.err.Contains("407") || r.err.Contains("احراز هویت"), "unclear error: " + r.err);
+        Assert(!px.AuthAccepted, "server must not accept anonymous requests");
     }
 
     private static async Task HttpConnectNoAuth()
@@ -693,7 +705,8 @@ internal static class Program
         var mon = new NetMonitor(new AppSettings());
         var (s1, p1) = Pair(1, 3);
         Assert(mon.DebounceLevel(s1, p1) == null, "first down sample must not fire");
-        var (s2, p2) = Pair(3, 3);   // prev همچنان سطحِ گزارش‌شده‌ی قبلی (۱) را دارد
+        // prev سطح خامِ نمونه‌ی قبلی است (۳)؛ Transition باید از سطحِ گزارش‌شده (۱) بشمارد
+        var (s2, p2) = Pair(3, 3);
         var t = mon.DebounceLevel(s2, p2);
         Assert(t != null, "second consecutive down sample must fire");
         Assert(t!.Kind == TransitionKind.Down, "kind=" + t.Kind);
