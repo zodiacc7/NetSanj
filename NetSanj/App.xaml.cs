@@ -12,12 +12,28 @@ public partial class App : System.Windows.Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        // ── هیچ خطای پیش‌بینی‌نشده‌ای نباید برنامه را بی‌صدا ببندد ──
+        AppDomain.CurrentDomain.UnhandledException += (_, ev) => LogCrash(ev.ExceptionObject as Exception);
+        DispatcherUnhandledException += (_, ev) =>
+        {
+            LogCrash(ev.Exception);
+            ev.Handled = true;   // پایشگر نباید به‌خاطر یک خطای رابط بسته شود
+            try
+            {
+                System.Windows.MessageBox.Show(Lang.ErrorBody(ev.Exception.Message), Lang.ErrorTitle,
+                    System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+            }
+            catch { }
+        };
+        TaskScheduler.UnobservedTaskException += (_, ev) => { LogCrash(ev.Exception); ev.SetObserved(); };
+
         // تک‌نمونه‌ای
         _mutex = new Mutex(true, "NetSanj_SingleInstance", out bool createdNew);
         if (!createdNew)
         {
-            System.Windows.MessageBox.Show("نت‌سنج از قبل در حال اجراست. آیکون آن کنار ساعت ویندوز است.",
-                "نت‌سنج", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
+            string msg = Lang.AlreadyRunning;
+            System.Windows.MessageBox.Show(msg, Lang.AlreadyRunningTitle,
+                System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
             Shutdown();
             return;
         }
@@ -38,5 +54,18 @@ public partial class App : System.Windows.Application
     {
         try { _mutex?.ReleaseMutex(); } catch { }
         base.OnExit(e);
+    }
+
+    /// <summary>ثبت خطا در %AppData%\NetSanj\error.log — بی‌صدا و بدون شکستن جریان</summary>
+    public static void LogCrash(Exception? ex)
+    {
+        if (ex == null) return;
+        try
+        {
+            Directory.CreateDirectory(SettingsStore.Dir);
+            File.AppendAllText(Path.Combine(SettingsStore.Dir, "error.log"),
+                $"==== {DateTime.Now:yyyy-MM-dd HH:mm:ss} ===={Environment.NewLine}{ex}{Environment.NewLine}{Environment.NewLine}");
+        }
+        catch { }
     }
 }

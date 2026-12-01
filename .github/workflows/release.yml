@@ -1,0 +1,106 @@
+name: Release
+
+# با گذاشتن تگ vX.Y.Z (یا اجرای دستی) دو نسخه EXE می‌سازد و در GitHub Releases می‌گذارد:
+#   • NetSanj-Portable.exe  — خودکفا (~۶۶ مگ)، روی هر ویندوز ۱۰/۱۱ بدون نصب .NET
+#   • NetSanj-Light.exe     — سبک (~۳۰۰ کیلوبایت)، نیازمند .NET 8 Desktop Runtime
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "نسخه برای اجرای دستی (مثلاً 1.2.0)"
+        required: false
+        default: "1.2.0"
+
+permissions:
+  contents: write
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${{ github.event.inputs.version }}" >> "$GITHUB_OUTPUT"
+            echo "tag=v${{ github.event.inputs.version }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Tests (گیت کیفیت قبل از انتشار)
+        run: dotnet run --project tests/NetSanj.Tests/NetSanj.Tests.csproj -c Release
+
+      - name: Publish — Portable (self-contained)
+        run: >
+          dotnet publish NetSanj/NetSanj.csproj -c Release -r win-x64 --self-contained true
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
+          -p:Version=${{ steps.ver.outputs.version }} -p:DebugType=None -p:DebugSymbols=false
+          -o out-portable
+
+      - name: Publish — Light (framework-dependent)
+        run: >
+          dotnet publish NetSanj/NetSanj.csproj -c Release -r win-x64 --self-contained false
+          -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false
+          -p:Version=${{ steps.ver.outputs.version }}
+          -o out-light
+
+      - name: Prepare assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp out-portable/NetSanj.exe NetSanj-Portable.exe
+          cp out-light/NetSanj.exe NetSanj-Light.exe
+          echo "# SHA-256 checksums for NetSanj release assets" > SHA256SUMS.txt
+          sha256sum NetSanj-Portable.exe NetSanj-Light.exe >> SHA256SUMS.txt
+          ls -lh NetSanj-Portable.exe NetSanj-Light.exe
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetSanj-${{ steps.ver.outputs.version }}
+          path: |
+            NetSanj-Portable.exe
+            NetSanj-Light.exe
+            SHA256SUMS.txt
+          retention-days: 14
+
+      - name: Create / update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: NetSanj ${{ steps.ver.outputs.version }}
+          draft: false
+          generate_release_notes: true
+          body: |
+            ## نت‌سنج ${{ steps.ver.outputs.version }}
+
+            | نسخه | حجم تقریبی | پیش‌نیاز |
+            |---|---|---|
+            | `NetSanj-Portable.exe` | ~۶۶ مگابایت | هیچ (خودکفا) |
+            | `NetSanj-Light.exe` | ~۳۰۰ کیلوبایت | [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0/runtime) |
+
+            ویندوز ۱۰ و ۱۱ — x64. تنظیمات و تاریخچه در `%AppData%\NetSanj` ذخیره می‌شوند.
+            جمع‌های SHA-256 در `SHA256SUMS.txt` هست.
+          files: |
+            NetSanj-Portable.exe
+            NetSanj-Light.exe
+            SHA256SUMS.txt

@@ -6,7 +6,7 @@
         Background="{StaticResource BgBrush}"
         FlowDirection="RightToLeft"
         WindowStartupLocation="CenterScreen"
-        FontFamily="Tahoma, Segoe UI"
+        FontFamily="{StaticResource FaFont}"
         Icon="/NetSanj;component/App.ico"
         Closing="Window_Closing" StateChanged="Window_StateChanged">
 
@@ -72,7 +72,8 @@
                     </StackPanel>
                 </Border>
 
-                <Button x:Name="BtnToggleMonitor" Style="{StaticResource PillButton}" Click="BtnToggleMonitor_Click" Content="توقف پایش"/>
+                <Button x:Name="BtnToggleMonitor" Style="{StaticResource PillButton}" Click="BtnToggleMonitor_Click" Content="توقف پایش"
+                        ToolTip="پایش کم‌مصرف را متوقف یا دوباره شروع می‌کند"/>
                 <Button x:Name="BtnCheckNow" Style="{StaticResource GhostButton}" Margin="8,0,0,0" Click="BtnCheckNow_Click" Content="بررسی فوری"/>
             </StackPanel>
         </Grid>
@@ -367,6 +368,23 @@
                             <TextBlock x:Name="ProxyHelpText" Style="{StaticResource Muted}" Margin="0,8,0,0" TextWrapping="Wrap"
                                        Text="اگر کلاینت فیلترشکن روی همین ویندوز است معمولاً 127.0.0.1 است؛ پورت SOCKS5 معمولاً 10808 (v2rayN / Hiddify) و پورت HTTP معمولاً 10809."/>
 
+                            <Grid Margin="0,12,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,6,0">
+                                    <TextBlock x:Name="LblProxyUser" Text="نام کاربری (اختیاری)" Style="{StaticResource Muted}" Margin="0,0,0,6"/>
+                                    <TextBox x:Name="ProxyUserBox" Text=""/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Margin="6,0,0,0">
+                                    <TextBlock x:Name="LblProxyPass" Text="رمز عبور" Style="{StaticResource Muted}" Margin="0,0,0,6"/>
+                                    <TextBox x:Name="ProxyPassBox" Text=""/>
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock x:Name="ProxyAuthHint" Style="{StaticResource Muted}" Margin="0,6,0,0" TextWrapping="Wrap"
+                                       Text="اگر پروکسی احراز هویت دارد، نام کاربری و رمز را همین‌جا وارد کنید (SOCKS5: RFC 1929، HTTP: Basic)."/>
+
                             <Button x:Name="BtnProxyTest" Style="{StaticResource GhostButton}" HorizontalAlignment="Right" Margin="0,12,0,0"
                                     Click="BtnProxyTest_Click" Content="تست اتصال از مسیر فیلترشکن"/>
 
@@ -438,6 +456,9 @@
                             <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="6,18,0,0">
                                 <CheckBox x:Name="SoundCheck" Content="صدای آلارم" IsChecked="True"/>
                                 <CheckBox x:Name="NotifyCheck" Content="نوتیفیکیشن ویندوز" IsChecked="True" Margin="0,10,0,0"/>
+                                <Button x:Name="BtnTestAlarm" Style="{StaticResource GhostButton}" HorizontalAlignment="Right"
+                                        Margin="0,10,0,0" Padding="12,6" FontSize="12" Click="BtnTestAlarm_Click"
+                                        Content="آزمایش آلارم"/>
                             </StackPanel>
                         </Grid>
                     </Border>
@@ -446,54 +467,63 @@
                         <Grid>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*"/>
                             </Grid.RowDefinitions>
+                            <Border Grid.Row="0" Background="{StaticResource Card2Brush}" CornerRadius="7" Padding="10,7" Margin="0,0,0,8">
+                                <StackPanel>
+                                    <TextBlock x:Name="LblSummary" Text="خلاصه ۲۴ ساعت اخیر" Style="{StaticResource Muted}" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="SummaryText" Text="—" FontSize="12.5" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
                             <!-- سرستون‌ها -->
-                            <Grid Grid.Row="0" Margin="10,0,10,6">
+                            <Grid Grid.Row="1" Margin="10,0,10,6">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="90"/>
+                                    <ColumnDefinition Width="56"/>
                                     <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="110"/>
+                                    <ColumnDefinition Width="Auto" MinWidth="70"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock x:Name="ColHdrTime" Text="زمان" Style="{StaticResource Muted}"/>
-                                <TextBlock x:Name="ColHdrEvent" Grid.Column="1" Text="رویداد" Style="{StaticResource Muted}"/>
-                                <TextBlock x:Name="ColHdrDuration" Grid.Column="2" Text="مدت" Style="{StaticResource Muted}"/>
+                                <TextBlock x:Name="ColHdrEvent" Grid.Column="1" Text="رویداد" Style="{StaticResource Muted}" Margin="8,0,0,0"/>
+                                <TextBlock x:Name="ColHdrDuration" Grid.Column="2" Text="مدت" Style="{StaticResource Muted}" HorizontalAlignment="Left"/>
+                                <!-- ستون تاریخ در ServerTime نگه داشته می‌شود؛ برای صرفه‌جویی فضا فقط با tooltip -->
                             </Grid>
-                            <ListBox x:Name="HistoryList" Grid.Row="1">
+                            <ListBox x:Name="HistoryList" Grid.Row="2">
                                 <ListBox.ItemTemplate>
                                     <DataTemplate>
-                                        <Grid>
+                                        <Grid ToolTip="{Binding Full}">
                                             <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="90"/>
+                                                <ColumnDefinition Width="56"/>
                                                 <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="110"/>
+                                                <ColumnDefinition Width="Auto" MinWidth="70"/>
                                             </Grid.ColumnDefinitions>
                                             <TextBlock Grid.Column="0" Text="{Binding Time}" Style="{StaticResource Muted}"
                                                        FlowDirection="LeftToRight" HorizontalAlignment="Right" VerticalAlignment="Center"/>
-                                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
                                                 <Ellipse Width="8" Height="8" VerticalAlignment="Center">
                                                     <Ellipse.Style>
                                                         <Style TargetType="Ellipse">
                                                             <Setter Property="Fill" Value="#35D07F"/>
                                                             <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding IsDown}" Value="True">
+                                                                <DataTrigger Binding="{Binding IsBad}" Value="True">
                                                                     <Setter Property="Fill" Value="#FF5E5E"/>
                                                                 </DataTrigger>
-                                                                <DataTrigger Binding="{Binding IsDown}" Value="False">
-                                                                    <Setter Property="Fill" Value="#35D07F"/>
+                                                                <DataTrigger Binding="{Binding IsWarn}" Value="True">
+                                                                    <Setter Property="Fill" Value="#F5B94A"/>
                                                                 </DataTrigger>
                                                             </Style.Triggers>
                                                         </Style>
                                                     </Ellipse.Style>
                                                 </Ellipse>
-                                                <TextBlock Text="{Binding Event}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                                <TextBlock Text="{Binding Event}" Margin="8,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                             </StackPanel>
-                                            <TextBlock Grid.Column="2" Text="{Binding Duration}" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="2" Text="{Binding Duration}" Style="{StaticResource Muted}"
+                                                       VerticalAlignment="Center" HorizontalAlignment="Left" FlowDirection="LeftToRight"/>
                                         </Grid>
                                     </DataTemplate>
                                 </ListBox.ItemTemplate>
                             </ListBox>
-                            <TextBlock x:Name="EmptyHistoryText" Grid.Row="1" Style="{StaticResource Muted}" TextWrapping="Wrap"
+                            <TextBlock x:Name="EmptyHistoryText" Grid.Row="2" Style="{StaticResource Muted}" TextWrapping="Wrap"
                                        VerticalAlignment="Center" HorizontalAlignment="Center" TextAlignment="Center"
                                        Text="هنوز رویدادی ثبت نشده — هنگام قطع یا وصل شدن اتصال اینجا نمایش داده می‌شود."/>
                         </Grid>
@@ -530,8 +560,17 @@
                             <TextBlock x:Name="LblDataSection" Text="درباره مصرف داده" Style="{StaticResource H2}"/>
                             <TextBlock x:Name="DataNote" Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,6,0,0"/>
 
-                            <Button x:Name="BtnSaveSettings" Style="{StaticResource PillButton}" HorizontalAlignment="Left" Margin="0,16,0,4"
-                                    Click="BtnSaveSettings_Click" Content="ذخیره تنظیمات"/>
+                            <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,16,0,14"/>
+
+                            <TextBlock x:Name="LblDataPath" Text="محل ذخیره تنظیمات و تاریخچه" Style="{StaticResource H2}"/>
+                            <TextBox x:Name="DataPathBox" IsReadOnly="True" Margin="0,8,0,0" FontSize="12"/>
+
+                            <Grid Margin="0,16,0,4">
+                                <Button x:Name="BtnSaveSettings" Style="{StaticResource PillButton}" HorizontalAlignment="Left"
+                                        Click="BtnSaveSettings_Click" Content="ذخیره تنظیمات"/>
+                                <Button x:Name="BtnResetSettings" Style="{StaticResource GhostButton}" HorizontalAlignment="Right"
+                                        Click="BtnResetSettings_Click" Content="بازگردانی تنظیمات پیش‌فرض"/>
+                            </Grid>
                         </StackPanel>
                     </ScrollViewer>
                 </Border>
@@ -546,8 +585,10 @@
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="FooterText" Style="{StaticResource Muted}" Text="آماده — اولین بررسی در حال اجرا…"
                        TextTrimming="CharacterEllipsis"/>
-            <TextBlock Grid.Column="1" Style="{StaticResource Muted}" HorizontalAlignment="Left" FlowDirection="LeftToRight"
-                       Margin="12,0,0,0" Text="NetSanj 1.0"/>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Left" Margin="12,0,0,0">
+                <Ellipse x:Name="FooterDot" Width="7" Height="7" Fill="#35D07F" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                <TextBlock x:Name="FooterVersion" Style="{StaticResource Muted}" FlowDirection="LeftToRight" Text="NetSanj 1.2.0"/>
+            </StackPanel>
         </Grid>
     </Grid>
 </Window>

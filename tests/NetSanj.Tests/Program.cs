@@ -1,0 +1,498 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using NetSanj;
+
+namespace NetSanj.Tests;
+
+// ───────────────────────────── تست‌های خودکار منطق پایش و شبکه ─────────────────────────────
+// این برنامه بدون وابستگی خارجی (بدون xUnit/NuGet) اجرا می‌شود تا در CI ویندوز هم سبک باشد.
+// خروجی: هر تست یک خط، در پایان کد خروج ۰ = همه پاس.
+
+internal static class Program
+{
+    private static int _pass;
+    private static readonly List<string> _fails = new();
+
+    private static async Task<int> Main()
+    {
+        Console.OutputEncoding = Encoding.UTF8;
+        Console.WriteLine("NetSanj tests — .NET " + Environment.Version);
+        Console.WriteLine("──────────────────────────────────────────────");
+
+        await Test("Evaluate: سالم با IP ایران → VPN خاموش", EvaluateHealthyIran);
+        await Test("Evaluate: پینگ بالا → هشدار (سطح ۲)", EvaluateSlowWarn);
+        await Test("Evaluate: هر دو مسیر قطع → سطح ۳", EvaluateTotalOutage);
+        await Test("Evaluate: فقط داخلی قطع → داخلی/بین‌الملل متمایز", EvaluateDomesticOnly);
+        await Test("Evaluate: پروکسی با IP متفاوت → فعال", EvaluateProxyActive);
+        await Test("Evaluate: پروکسی با همان IP → وصل نیست", EvaluateProxySameExit);
+        await Test("Evaluate: پروکسی پاسخ نمی‌دهد → وصل نیست", EvaluateProxyUnreachable);
+        await Test("Evaluate: خارج از ایران بدون پروکسی → فعال", EvaluateForeignNoProxy);
+        await Test("Evaluate: بدون IP → نامشخص", EvaluateGeoMissing);
+        await Test("Transition.KindOf: نقشه کامل حالت‌ها", KindOfMapping);
+        await Test("Keep-alive: درخواست تکراری روی یک اتصال سالم می‌ماند", HttpKeepAliveReuse);
+        await Test("Keep-alive: پاسخ بدنه‌دار (خلاف قرارداد HEAD) اتصال را خراب نمی‌کند", HttpBodyOnHead);
+        await Test("Keep-alive: Connection: close اتصال را بازنشسته می‌کند", HttpConnectionClose);
+        await Test("Proxy: SOCKS5 بدون احراز هویت", SocksNoAuth);
+        await Test("Proxy: SOCKS5 با نام کاربری/رمز درست", SocksAuthOk);
+        await Test("Proxy: SOCKS5 با رمز غلط → خطای روشن", SocksAuthWrong);
+        await Test("Proxy: HTTP CONNECT با Basic Auth", HttpConnectBasic);
+        await Test("Proxy: HTTP CONNECT بدون نیاز به Auth", HttpConnectNoAuth);
+        await Test("Monitor: debounce قطعی (۲ نمونه) و بهبودی فوری", DebounceLogic);
+        await Test("Monitor: قطعی گذرای یک‌نمونه‌ای آلارم نمی‌سازد", DebounceTransient);
+        await Test("Geo: تجزیه JSON هر سه منبع", GeoParsing);
+
+        Console.WriteLine("──────────────────────────────────────────────");
+        Console.WriteLine($"PASS: {_pass}   FAIL: {_fails.Count}");
+        foreach (var f in _fails) Console.WriteLine("   ✗ " + f);
+        return _fails.Count == 0 ? 0 : 1;
+    }
+
+    private static async Task Test(string name, Func<Task> body)
+    {
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            await body.WaitAsync(TimeSpan.FromSeconds(30));
+            _pass++;
+            Console.WriteLine($"  ✓ {name}  ({sw.ElapsedMilliseconds} ms)");
+        }
+        catch (Exception ex)
+        {
+            _fails.Add($"{name} → {ex.GetType().Name}: {ex.Message}");
+            Console.WriteLine($"  ✗ {name}  ({sw.ElapsedMilliseconds} ms) — {ex.Message}");
+        }
+    }
+
+    private static void Assert(bool cond, string msg)
+    {
+        if (!cond) throw new Exception(msg);
+    }
+
+    // ───────────── Evaluate ─────────────
+
+    private static Snapshot Snap(bool intlOk, double intlMs, bool domOk, double domMs = 200, GeoInfo? geo = null, int domCount = 5)
+    {
+        var sites = Enumerable.Range(0, domCount).Select(i => new SiteResult { Host = "s" + i, Ok = domOk, Ms = domOk ? (int)domMs : 0 }).ToList();
+        return new Snapshot
+        {
+            Intl = new IntlResult { Ok = intlOk, AvgMs = intlMs, CfOk = intlOk, GoogleOk = intlOk, CfMs = (int)intlMs, GoogleMs = (int)intlMs },
+            Domestic = new DomesticResult { Ok = domOk, AvgMs = domOk ? domMs : -1, Sites = sites },
+            DirectGeo = geo,
+        };
+    }
+
+    private static Task EvaluateHealthyIran()
+    {
+        var s = Snap(true, 80, true, 150, new GeoInfo { Ip = "5.1.1.1", CountryCode = "IR", Country = "Iran" });
+        NetMonitor.Evaluate(s);
+        Assert(s.Level == 1, "level=" + s.Level);
+        Assert(s.Vpn == VpnStatus.Inactive, "vpn=" + s.Vpn);
+        Assert(s.Score > 90, "score=" + s.Score);
+        return Task.CompletedTask;
+    }
+
+    private static Task EvaluateSlowWarn()
+    {
+        var s = Snap(true, 900, true, 900, new GeoInfo { Ip = "5.1.1.1", CountryCode = "IR" });
+        NetMonitor.Evaluate(s);
+        Assert(s.Level == 2, "level=" + s.Level);
+        return Task.CompletedTask;
+    }
+
+    private static Task EvaluateTotalOutage()
+    {
+        var s = Snap(false, -1, false);
+        NetMonitor.Evaluate(s);
+        Assert(s.Level == 3, "level=" + s.Level);
+        Assert(s.Score == 0, "score=" + s.Score);
+        return Task.CompletedTask;
+    }
+
+    private static Task EvaluateDomesticOnly()
+    {
+        var s = Snap(true, 70, false, geo: new GeoInfo { Ip = "1.1.1.1", CountryCode = "DE" });
+        NetMonitor.Evaluate(s);
+        Assert(s.Level == 2, "level=" + s.Level);
+        return Task.CompletedTask;
+    }
+
+    private static Task EvaluateProxyActive()
+    {
+        var s = Snap(true, 100, true, 300, new GeoInfo { Ip = "5.1.1.1", CountryCode = "IR" });
+        s.Proxy = new ProxyCheck { Enabled = true, Reachable = true, AvgMs = 200, Type = "SOCKS5", Host = "127.0.0.1", Port = 10808,
+                                   ExitGeo = new GeoInfo { Ip = "45.1.1.1", CountryCode = "DE", Country = "Germany" } };
+        NetMonitor.Evaluate(s);
+        Assert(s.Vpn == VpnStatus.Active, "vpn=" + s.Vpn);
+        Assert(s.VpnCase == VpnCase.ProxyExitChanged, "case=" + s.VpnCase);
+        Assert(s.VpnIp == "45.1.1.1", "ip=" + s.VpnIp);
+        return Task.CompletedTask;
+    }
+
+    private static Task EvaluateProxySameExit()
+    {
+        var s = Snap(true, 100, true, 300, new GeoInfo { Ip = "5.1.1.1", CountryCode = "IR" });
+        s.Proxy = new ProxyCheck { Enabled = true, Reachable = true, Type = "HTTP", Host = "127.0.0.1", Port = 10809,
+                                   ExitGeo = new GeoInfo { Ip = "5.1.1.1", CountryCode = "IR" } };
+        NetMonitor.Evaluate(s);
+        Assert(s.Vpn == VpnStatus.NotWorking, "vpn=" + s.Vpn);
+        Assert(s.VpnCase == VpnCase.ProxySameExit, "case=" + s.VpnCase);
+        return Task.CompletedTask;
+    }
+
+    private static Task EvaluateProxyUnreachable()
+    {
+        var s = Snap(true, 100, true, 300, new GeoInfo { Ip = "5.1.1.1", CountryCode = "IR" });
+        s.Proxy = new ProxyCheck { Enabled = true, Reachable = false, Type = "SOCKS5", Host = "127.0.0.1", Port = 65000, Error = "پروکسی در دسترس نیست" };
+        NetMonitor.Evaluate(s);
+        Assert(s.Vpn == VpnStatus.NotWorking, "vpn=" + s.Vpn);
+        Assert(s.VpnCase == VpnCase.ProxyUnreachable, "case=" + s.VpnCase);
+        return Task.CompletedTask;
+    }
+
+    private static Task EvaluateForeignNoProxy()
+    {
+        var s = Snap(true, 100, true, 300, new GeoInfo { Ip = "45.1.1.1", CountryCode = "DE", Country = "Germany" });
+        NetMonitor.Evaluate(s);
+        Assert(s.Vpn == VpnStatus.Active, "vpn=" + s.Vpn);
+        Assert(s.VpnCase == VpnCase.ForeignIp, "case=" + s.VpnCase);
+        return Task.CompletedTask;
+    }
+
+    private static Task EvaluateGeoMissing()
+    {
+        var s = Snap(true, 100, true, 300, geo: null);
+        NetMonitor.Evaluate(s);
+        Assert(s.Vpn == VpnStatus.Unknown, "vpn=" + s.Vpn);
+        Assert(s.VpnCase == VpnCase.GeoMissing, "case=" + s.VpnCase);
+        return Task.CompletedTask;
+    }
+
+    private static Task KindOfMapping()
+    {
+        Assert(Transition.KindOf(1, 3) == TransitionKind.Down, "1→3");
+        Assert(Transition.KindOf(3, 1) == TransitionKind.Up, "3→1");
+        Assert(Transition.KindOf(1, 2) == TransitionKind.Unstable, "1→2");
+        Assert(Transition.KindOf(2, 1) == TransitionKind.Recover, "2→1");
+        Assert(Transition.KindOf(3, 2) == TransitionKind.PartialUp, "3→2");
+        Assert(Transition.KindOf(2, 3) == TransitionKind.PartialDown, "2→3");
+        return Task.CompletedTask;
+    }
+
+    // ───────────── Keep-alive (سرور محلی) ─────────────
+
+    /// <summary>سرور HTTP کوچک که به هر درخواست HEAD پاسخ می‌دهد؛ mode مشخص می‌کند چه رفتاری داشته باشد.</summary>
+    private static async Task<(TcpListener listener, int port, Task server)> StartHttpServer(string mode, int requests = 4)
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var task = Task.Run(async () =>
+        {
+            int served = 0;
+            while (served < requests)
+            {
+                using var client = await listener.AcceptTcpClientAsync();
+                var stream = client.GetStream();
+                var buf = new byte[4096];
+                int n = await stream.ReadAsync(buf);
+                if (n <= 0) continue;
+                served++;
+                byte[] resp = mode switch
+                {
+                    "normal" => Encoding.ASCII.GetBytes("HTTP/1.1 204 No Content\r\nConnection: keep-alive\r\n\r\n"),
+                    "body" => Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\nEXTRA-BODY-BYTES"),
+                    "close" => Encoding.ASCII.GetBytes("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"),
+                    _ => Encoding.ASCII.GetBytes("HTTP/1.1 500 Oops\r\nContent-Length: 0\r\n\r\n"),
+                };
+                await stream.WriteAsync(resp);
+                await stream.FlushAsync();
+                if (mode == "close" || mode == "error") break;
+            }
+            listener.Stop();
+        });
+        return (listener, port, task);
+    }
+
+    private static async Task HttpKeepAliveReuse()
+    {
+        Net.ResetPool();
+        var (_, port, server) = await StartHttpServer("normal", requests: 3);
+        for (int i = 0; i < 3; i++)
+        {
+            var r = await Net.HttpPingAsync("127.0.0.1", port, false, "/generate_204", CancellationToken.None);
+            Assert(r.ok, $"request {i} failed: {r.err}");
+        }
+        Assert(Net.ReconectCount == 0, "بازنشانی غیرضروری اتصال رخ داد: " + Net.ReconectCount);
+        await Task.WhenAny(server, Task.Delay(2000));
+        Net.ResetPool();
+    }
+
+    private static async Task HttpBodyOnHead()
+    {
+        Net.ResetPool();
+        var (_, port, server) = await StartHttpServer("body", requests: 4);
+        var r1 = await Net.HttpPingAsync("127.0.0.1", port, false, "/x", CancellationToken.None);
+        Assert(r1.ok, "first request should still succeed: " + r1.err);
+        // اتصال باید بازنشسته شده باشد؛ درخواست دوم اتصال تازه می‌سازد و باید موفق شود
+        var r2 = await Net.HttpPingAsync("127.0.0.1", port, false, "/x", CancellationToken.None);
+        Assert(r2.ok, "second request must succeed on a fresh connection: " + r2.err);
+        await Task.WhenAny(server, Task.Delay(2000));
+        Net.ResetPool();
+    }
+
+    private static async Task HttpConnectionClose()
+    {
+        Net.ResetPool();
+        var (_, port, server) = await StartHttpServer("close", requests: 2);
+        var r1 = await Net.HttpPingAsync("127.0.0.1", port, false, "/x", CancellationToken.None);
+        Assert(r1.ok, "first: " + r1.err);
+        var r2 = await Net.HttpPingAsync("127.0.0.1", port, false, "/x", CancellationToken.None);
+        Assert(r2.ok, "second must reconnect, not reuse the dead socket: " + r2.err);
+        await Task.WhenAny(server, Task.Delay(2000));
+        Net.ResetPool();
+    }
+
+    // ───────────── پروکسی (SOCKS5 / HTTP با احراز هویت) ─────────────
+
+    private sealed class TestProxyServer : IAsyncDisposable
+    {
+        public int Port { get; private set; }
+        public string Type { get; }
+        public bool RequireAuth { get; }
+        public string User { get; }
+        public string Pass { get; }
+        public List<string> Errors { get; } = new();
+        private TcpListener? _listener;
+        private readonly CancellationTokenSource _cts = new();
+
+        public TestProxyServer(string type, bool requireAuth = false, string user = "u", string pass = "p")
+        {
+            Type = type; RequireAuth = requireAuth; User = user; Pass = pass;
+        }
+
+        public void Start()
+        {
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _ = Task.Run(AcceptLoop);
+        }
+
+        private async Task AcceptLoop()
+        {
+            while (!_cts.IsCancellationRequested)
+            {
+                TcpClient c;
+                try { c = await _listener!.AcceptTcpClientAsync(_cts.Token); }
+                catch { break; }
+                _ = Task.Run(() => Handle(c));
+            }
+        }
+
+        private async Task Handle(TcpClient client)
+        {
+            using (client)
+            {
+                try
+                {
+                    var s = client.GetStream();
+                    if (Type == "SOCKS5")
+                        await HandleSocks(s);
+                    else
+                        await HandleHttp(s);
+                }
+                catch (Exception ex) { Errors.Add(ex.Message); }
+            }
+        }
+
+        private async Task HandleSocks(NetworkStream s)
+        {
+            var h = new byte[2];
+            await ReadExact(s, h);
+            var methods = new byte[h[1]];
+            await ReadExact(s, methods);
+            bool needAuth = RequireAuth;
+            if (needAuth && !methods.Contains((byte)0x02))
+            {
+                await s.WriteAsync(new byte[] { 0x05, 0xFF });
+                return;
+            }
+            await s.WriteAsync(new byte[] { 0x05, (byte)(needAuth ? 0x02 : 0x00) });
+            if (needAuth)
+            {
+                var v = new byte[2];
+                await ReadExact(s, v);
+                var u = new byte[v[1]];
+                await ReadExact(s, u);
+                var plen = new byte[1];
+                await ReadExact(s, plen);
+                var p = new byte[plen[0]];
+                await ReadExact(s, p);
+                bool ok = Encoding.UTF8.GetString(u) == User && Encoding.UTF8.GetString(p) == Pass;
+                await s.WriteAsync(new byte[] { 0x01, (byte)(ok ? 0x00 : 0x01) });
+                if (!ok) return;
+            }
+            // درخواست CONNECT
+            var head = new byte[4];
+            await ReadExact(s, head);
+            byte atyp = head[3];
+            if (atyp == 0x03) { var l = new byte[1]; await ReadExact(s, l); await ReadExact(s, new byte[l[0]]); }
+            else if (atyp == 0x01) await ReadExact(s, new byte[4]);
+            else await ReadExact(s, new byte[16]);
+            await ReadExact(s, new byte[2]);
+            // پاسخ موفق std
+            await s.WriteAsync(new byte[] { 0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0 });
+            await ReplyHttp204(s);
+        }
+
+        private async Task HandleHttp(NetworkStream s)
+        {
+            var sb = new StringBuilder();
+            var one = new byte[1];
+            while (!sb.ToString().Contains("\r\n\r\n"))
+            {
+                int n = await s.ReadAsync(one);
+                if (n <= 0) return;
+                sb.Append((char)one[0]);
+            }
+            string req = sb.ToString();
+            string? auth = req.Split("\r\n").FirstOrDefault(l => l.StartsWith("Proxy-Authorization:", StringComparison.OrdinalIgnoreCase));
+            if (RequireAuth)
+            {
+                string expected = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(User + ":" + Pass));
+                if (auth == null || auth.Split(':', 2)[1].Trim() != expected[6..])
+                {
+                    await s.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n"));
+                    return;
+                }
+            }
+            await s.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection established\r\n\r\n"));
+            await ReplyHttp204(s);
+        }
+
+        private static async Task ReplyHttp204(NetworkStream s)
+        {
+            var buf = new byte[4096];
+            int n = await s.ReadAsync(buf);
+            if (n > 0)
+                await s.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"));
+        }
+
+        private static async Task ReadExact(NetworkStream s, byte[] b)
+        {
+            int off = 0;
+            while (off < b.Length)
+            {
+                int n = await s.ReadAsync(b.AsMemory(off));
+                if (n <= 0) throw new IOException("closed");
+                off += n;
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _cts.Cancel();
+            try { _listener?.Stop(); } catch { }
+            await Task.Delay(10);
+            _cts.Dispose();
+        }
+    }
+
+    private static async Task SocksNoAuth()
+    {
+        await using var px = new TestProxyServer("SOCKS5");
+        px.Start();
+        var r = await Proxy.HttpsPingAsync("SOCKS5", "127.0.0.1", px.Port, "127.0.0.1", "/x", 4000, "", "", CancellationToken.None);
+        Assert(r.ok, "expected OK, got: " + r.err);
+    }
+
+    private static async Task SocksAuthOk()
+    {
+        await using var px = new TestProxyServer("SOCKS5", requireAuth: true, "user1", "s3cret");
+        px.Start();
+        var r = await Proxy.HttpsPingAsync("SOCKS5", "127.0.0.1", px.Port, "127.0.0.1", "/x", 4000, "user1", "s3cret", CancellationToken.None);
+        Assert(r.ok, "expected OK, got: " + r.err);
+    }
+
+    private static async Task SocksAuthWrong()
+    {
+        await using var px = new TestProxyServer("SOCKS5", requireAuth: true, "user1", "s3cret");
+        px.Start();
+        var r = await Proxy.HttpsPingAsync("SOCKS5", "127.0.0.1", px.Port, "127.0.0.1", "/x", 4000, "user1", "wrong", CancellationToken.None);
+        Assert(!r.ok, "must fail with wrong password");
+        Assert(r.err.Contains("نام کاربری") || r.err.Contains("رمز") || r.err.Contains("auth"), "unclear error: " + r.err);
+    }
+
+    private static async Task HttpConnectBasic()
+    {
+        await using var px = new TestProxyServer("HTTP", requireAuth: true, "user2", "hunter2");
+        px.Start();
+        var r = await Proxy.HttpsPingAsync("HTTP", "127.0.0.1", px.Port, "127.0.0.1", "/x", 4000, "user2", "hunter2", CancellationToken.None);
+        Assert(r.ok, "expected OK, got: " + r.err);
+    }
+
+    private static async Task HttpConnectNoAuth()
+    {
+        await using var px = new TestProxyServer("HTTP");
+        px.Start();
+        var r = await Proxy.HttpsPingAsync("HTTP", "127.0.0.1", px.Port, "127.0.0.1", "/x", 4000, "", "", CancellationToken.None);
+        Assert(r.ok, "expected OK, got: " + r.err);
+    }
+
+    // ───────────── debounce ─────────────
+
+    private static (Snapshot snap, Snapshot prev) Pair(int prevLevel, int rawLevel)
+    {
+        var prev = new Snapshot { Level = prevLevel };
+        var snap = new Snapshot { Level = rawLevel };
+        return (snap, prev);
+    }
+
+    private static Task DebounceLogic()
+    {
+        var mon = new NetMonitor(new AppSettings());
+        var (s1, p1) = Pair(1, 3);
+        Assert(mon.DebounceLevel(s1, p1) == null, "first down sample must not fire");
+        var (s2, p2) = Pair(3, 3);   // prev همچنان سطحِ گزارش‌شده‌ی قبلی (۱) را دارد
+        var t = mon.DebounceLevel(s2, p2);
+        Assert(t != null, "second consecutive down sample must fire");
+        Assert(t!.Kind == TransitionKind.Down, "kind=" + t.Kind);
+        Assert(t.FromLevel == 1 && t.ToLevel == 3, $"from/to={t.FromLevel}/{t.ToLevel}");
+
+        var (s3, p3) = Pair(3, 1);
+        var up = mon.DebounceLevel(s3, p3);
+        Assert(up != null && up.Kind == TransitionKind.Up, "recovery should fire immediately");
+        return Task.CompletedTask;
+    }
+
+    private static Task DebounceTransient()
+    {
+        var mon = new NetMonitor(new AppSettings());
+        var (a, pa) = Pair(1, 3);
+        Assert(mon.DebounceLevel(a, pa) == null, "transient down (sample 1)");
+        var (b, pb) = Pair(1, 1);
+        Assert(mon.DebounceLevel(b, pb) == null, "back to healthy must not fire");
+        var (c, pc) = Pair(1, 3);
+        Assert(mon.DebounceLevel(c, pc) == null, "new transient must not fire");
+        return Task.CompletedTask;
+    }
+
+    // ───────────── Geo parsers ─────────────
+
+    private static Task GeoParsing()
+    {
+        var a = GeoInfo.ParseIpApi("{\"status\":\"success\",\"country\":\"Germany\",\"countryCode\":\"DE\",\"isp\":\"Hetzner\",\"query\":\"1.2.3.4\"}");
+        Assert(a != null && a.Ip == "1.2.3.4" && a.CountryCode == "DE" && !a.IsIran, "ip-api parse");
+
+        var b = GeoInfo.ParseIpWhoIs("{\"success\":true,\"ip\":\"5.6.7.8\",\"country\":\"Iran\",\"country_code\":\"IR\",\"city\":\"Tehran\",\"connection\":{\"isp\":\"TCI\",\"org\":\"TCI\",\"asn\":\"58224\"}}");
+        Assert(b != null && b.IsIran && b.Isp == "TCI" && b.Asn == "AS58224", "ipwho.is parse");
+
+        var c = GeoInfo.ParseIpInfo("{\"ip\":\"9.9.9.9\",\"country\":\"NL\",\"city\":\"Amsterdam\",\"org\":\"AS12345 Foo BV\"}");
+        Assert(c != null && c.CountryCode == "NL" && c.Isp == "Foo BV", "ipinfo parse");
+
+        Assert(GeoInfo.ParseIpApi("{\"status\":\"fail\"}") == null, "fail status must return null");
+        return Task.CompletedTask;
+    }
+}

@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "arena/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+
+jobs:
+  # ── ۱) کامپایل WPF + اجرای تست‌های منطقی ──
+  build-and-test:
+    name: Build & tests (.NET 8, Windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Restore
+        run: dotnet restore NetSanj/NetSanj.csproj
+
+      - name: Build (WPF, x64)
+        run: dotnet build NetSanj/NetSanj.csproj -c Release --no-restore
+
+      - name: Build tests
+        run: dotnet build tests/NetSanj.Tests/NetSanj.Tests.csproj -c Release
+
+      - name: Run tests
+        run: dotnet run --project tests/NetSanj.Tests/NetSanj.Tests.csproj -c Release --no-build
+
+      # هارنس دستی هم باید کامپایل شود (در برابر تغییرات API محافظت می‌کند)
+      - name: Compile interactive harness
+        run: dotnet build tests/harness/harness.csproj -c Release
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetSanj-dev-build
+          path: |
+            NetSanj/bin/Release/net8.0-windows/NetSanj.dll
+            NetSanj/bin/Release/net8.0-windows/NetSanj.exe
+          if-no-files-found: warn
+          retention-days: 7
