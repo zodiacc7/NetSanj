@@ -14,10 +14,13 @@ internal static class Program
 {
     private static int _pass;
     private static readonly List<string> _fails = new();
+    private static readonly TestKit.Report _report = new();
 
     private static async Task<int> Main()
     {
         Console.OutputEncoding = Encoding.UTF8;
+        _report.Runtime = ".NET " + Environment.Version;
+        _report.Os = Environment.OSVersion.ToString();
         Console.WriteLine("NetSanj tests — .NET " + Environment.Version);
         Console.WriteLine("──────────────────────────────────────────────");
 
@@ -44,7 +47,8 @@ internal static class Program
         await Test("Geo: تجزیه JSON هر سه منبع", GeoParsing);
 
         Console.WriteLine("──────────────────────────────────────────────");
-        Console.WriteLine($"PASS: {_pass}   FAIL: {_fails.Count}");
+        TestKit.WriteReport(_report);
+        Console.WriteLine($"PASS: {_pass}   FAIL: {_fails.Count}   (report: {TestKit.ReportPath})");
         bool ci = Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true";
         foreach (var f in _fails)
         {
@@ -62,11 +66,18 @@ internal static class Program
             await body().WaitAsync(TimeSpan.FromSeconds(30));
             _pass++;
             Console.WriteLine($"  ✓ {name}  ({sw.ElapsedMilliseconds} ms)");
+            _report.Results.Add(new TestKit.TestResult { Name = name, Ms = sw.ElapsedMilliseconds });
         }
         catch (Exception ex)
         {
             _fails.Add($"{name} → {ex.GetType().Name}: {ex.Message}");
             Console.WriteLine($"  ✗ {name}  ({sw.ElapsedMilliseconds} ms) — {ex.Message}");
+            _report.Results.Add(new TestKit.TestResult
+            {
+                Name = name, Status = "fail", Ms = sw.ElapsedMilliseconds,
+                Error = ex.GetType().Name + ": " + ex.Message,
+                Detail = ex.StackTrace?.Split('\n').FirstOrDefault(l => l.Contains("Program.cs"))?.Trim(),
+            });
         }
     }
 
