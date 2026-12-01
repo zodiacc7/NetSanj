@@ -70,7 +70,14 @@ jobs:
                 body += `- \`${r.Name}\`\n  \`\`\`\n  ${(r.Error || '').replace(/\n/g, '\n  ')}\n  ${(r.Detail || '')}\n  \`\`\`\n`;
               }
             } catch (e) {
-              body += 'no test-results.json — the run failed before producing results\n';
+              body += 'no test-results.json — the run failed before producing results\n\n';
+              try {
+                const out = fs.readFileSync('test-output.txt', 'utf8').slice(-6000);
+                body += 'tail of test-output.txt:\n```\n' + out + '\n```\n';
+              } catch (e2) {
+                body += 'test-output.txt missing too: ' + e2.message + '\n';
+              }
+              body += '\nreport path env: ' + (process.env.RUNNER_TEMP || '(none)') + '\n';
             }
             await github.rest.issues.createComment({
               owner: context.repo.owner, repo: context.repo.repo,
