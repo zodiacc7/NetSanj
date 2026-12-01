@@ -45,7 +45,12 @@ internal static class Program
 
         Console.WriteLine("──────────────────────────────────────────────");
         Console.WriteLine($"PASS: {_pass}   FAIL: {_fails.Count}");
-        foreach (var f in _fails) Console.WriteLine("   ✗ " + f);
+        bool ci = Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true";
+        foreach (var f in _fails)
+        {
+            Console.WriteLine("   ✗ " + f);
+            if (ci) Console.WriteLine("::error title=Test failed::" + f.Replace("\n", " "));
+        }
         return _fails.Count == 0 ? 0 : 1;
     }
 
@@ -65,9 +70,12 @@ internal static class Program
         }
     }
 
+    private sealed class AssertFailed(string message) : Exception(message);
+
     private static void Assert(bool cond, string msg)
     {
-        if (!cond) throw new Exception(msg);
+        // در فایل‌های تستی .NET 8 با <ImplicitUsings> نماد Assert داخلیِ xUnit وجود ندارد؛ کلاس خودمان کافی است
+        if (!cond) throw new AssertFailed(msg);
     }
 
     // ───────────── Evaluate ─────────────
@@ -182,80 +190,135 @@ internal static class Program
 
     // ───────────── Keep-alive (سرور محلی) ─────────────
 
-    /// <summary>سرور HTTP کوچک که به هر درخواست HEAD پاسخ می‌دهد؛ mode مشخص می‌کند چه رفتاری داشته باشد.</summary>
-    private static async Task<(TcpListener listener, int port, Task server)> StartHttpServer(string mode, int requests = 4)
+    /// <summary>
+    /// سرور HTTP محلی برای تست keep-alive. mode:
+    ///   normal = 204 + keep-alive (می‌تواند چند درخواست روی یک اتصال سرو کند)
+    ///   body   = Content-Length صفر ولی بدنه‌ی اضافی (نقض قرارداد HEAD)
+    ///   close  = 204 + Connection: close و بستن اتصال بعد از هر پاسخ
+    /// سرور تا لغو ادامه می‌دهد تا درخواست دومِ اتصالِ تازه هم سرو شود.
+    /// </summary>
+    private sealed class HttpServer : IAsyncDisposable
     {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        var task = Task.Run(async () =>
+        public int Port { get; }
+        public int Requests { get; private set; }
+        public int Connections { get; private set; }
+        private readonly string _mode;
+        private readonly TcpListener _listener;
+        private readonly CancellationTokenSource _cts = new();
+
+        public HttpServer(string mode)
         {
-            int served = 0;
-            while (served < requests)
+            _mode = mode;
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _ = Task.Run(AcceptLoop);
+        }
+
+        private async Task AcceptLoop()
+        {
+            while (!_cts.IsCancellationRequested)
             {
-                using var client = await listener.AcceptTcpClientAsync();
-                var stream = client.GetStream();
-                var buf = new byte[4096];
-                int n = await stream.ReadAsync(buf);
-                if (n <= 0) continue;
-                served++;
-                byte[] resp = mode switch
-                {
-                    "normal" => Encoding.ASCII.GetBytes("HTTP/1.1 204 No Content\r\nConnection: keep-alive\r\n\r\n"),
-                    "body" => Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\nEXTRA-BODY-BYTES"),
-                    "close" => Encoding.ASCII.GetBytes("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"),
-                    _ => Encoding.ASCII.GetBytes("HTTP/1.1 500 Oops\r\nContent-Length: 0\r\n\r\n"),
-                };
-                await stream.WriteAsync(resp);
-                await stream.FlushAsync();
-                if (mode == "close" || mode == "error") break;
+                TcpClient c;
+                try { c = await _listener.AcceptTcpClientAsync(_cts.Token); }
+                catch { break; }
+                Interlocked.Increment(ref _connectionsLive);
+                _ = Task.Run(() => Serve(c));
             }
-            listener.Stop();
-        });
-        return (listener, port, task);
+        }
+
+        private int _connectionsLive;
+
+        private async Task Serve(TcpClient client)
+        {
+            using (client)
+            {
+                Connections = _connectionsLive;
+                var s = client.GetStream();
+                var acc = new StringBuilder();
+                var one = new byte[1];
+                try
+                {
+                    while (!_cts.IsCancellationRequested)
+                    {
+                        // خواندن یک درخواست تا انتهای هدر
+                        while (!acc.ToString().Contains("\r\n\r\n"))
+                        {
+                            int n = await s.ReadAsync(one, _cts.Token);
+                            if (n <= 0) return;
+                            acc.Append((char)one[0]);
+                        }
+                        acc.Clear();
+                        Requests++;
+
+                        byte[] resp = _mode switch
+                        {
+                            "body" => Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\nEXTRA-BODY-BYTES"),
+                            "close" => Encoding.ASCII.GetBytes("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"),
+                            "json" => JsonResponse(),
+                            _ => Encoding.ASCII.GetBytes("HTTP/1.1 204 No Content\r\nConnection: keep-alive\r\n\r\n"),
+                        };
+                        await s.WriteAsync(resp, _cts.Token);
+                        await s.FlushAsync(_cts.Token);
+
+                        if (_mode is "close" or "body" or "json") return;   // هر اتصال یک پاسخ، سپس بسته می‌شود
+                    }
+                }
+                catch { /* لغو یا بستن اتصال */ }
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _cts.Cancel();
+            try { _listener.Stop(); } catch { }
+            await Task.Delay(20);
+            _cts.Dispose();
+        }
     }
 
     private static async Task HttpKeepAliveReuse()
     {
         Net.ResetPool();
-        var (_, port, server) = await StartHttpServer("normal", requests: 3);
+        await using var srv = new HttpServer("normal");
         for (int i = 0; i < 3; i++)
         {
-            var r = await Net.HttpPingAsync("127.0.0.1", port, false, "/generate_204", CancellationToken.None);
-            Assert(r.ok, $"request {i} failed: {r.err}");
+            var r = await Net.HttpPingAsync("127.0.0.1", srv.Port, false, "/generate_204", CancellationToken.None);
+            Assert(r.ok, $"request {i + 1} failed: {r.err}");
         }
+        Assert(srv.Connections == 1, "باید هر ۳ درخواست روی یک اتصال اجرا می‌شد؛ تعداد اتصال‌ها=" + srv.Connections);
         Assert(Net.ReconectCount == 0, "بازنشانی غیرضروری اتصال رخ داد: " + Net.ReconectCount);
-        await Task.WhenAny(server, Task.Delay(2000));
         Net.ResetPool();
     }
 
     private static async Task HttpBodyOnHead()
     {
         Net.ResetPool();
-        var (_, port, server) = await StartHttpServer("body", requests: 4);
-        var r1 = await Net.HttpPingAsync("127.0.0.1", port, false, "/x", CancellationToken.None);
+        await using var srv = new HttpServer("body");
+        var r1 = await Net.HttpPingAsync("127.0.0.1", srv.Port, false, "/x", CancellationToken.None);
         Assert(r1.ok, "first request should still succeed: " + r1.err);
-        // اتصال باید بازنشسته شده باشد؛ درخواست دوم اتصال تازه می‌سازد و باید موفق شود
-        var r2 = await Net.HttpPingAsync("127.0.0.1", port, false, "/x", CancellationToken.None);
+        // اتصال آلوده بازنشسته می‌شود؛ درخواست دوم باید روی اتصال تازه موفق باشد
+        var r2 = await Net.HttpPingAsync("127.0.0.1", srv.Port, false, "/x", CancellationToken.None);
         Assert(r2.ok, "second request must succeed on a fresh connection: " + r2.err);
-        await Task.WhenAny(server, Task.Delay(2000));
+        Assert(srv.Connections >= 2, "expected a fresh connection, got " + srv.Connections);
         Net.ResetPool();
     }
 
     private static async Task HttpConnectionClose()
     {
         Net.ResetPool();
-        var (_, port, server) = await StartHttpServer("close", requests: 2);
-        var r1 = await Net.HttpPingAsync("127.0.0.1", port, false, "/x", CancellationToken.None);
+        await using var srv = new HttpServer("close");
+        var r1 = await Net.HttpPingAsync("127.0.0.1", srv.Port, false, "/x", CancellationToken.None);
         Assert(r1.ok, "first: " + r1.err);
-        var r2 = await Net.HttpPingAsync("127.0.0.1", port, false, "/x", CancellationToken.None);
-        Assert(r2.ok, "second must reconnect, not reuse the dead socket: " + r2.err);
-        await Task.WhenAny(server, Task.Delay(2000));
+        var r2 = await Net.HttpPingAsync("127.0.0.1", srv.Port, false, "/x", CancellationToken.None);
+        Assert(r2.ok, "second must reconnect, not reuse the closed socket: " + r2.err);
+        Assert(srv.Connections >= 2, "expected a reconnect, got " + srv.Connections);
         Net.ResetPool();
     }
 
     // ───────────── پروکسی (SOCKS5 / HTTP با احراز هویت) ─────────────
 
+    /// <summary>پروکسی آزمایشی SOCKS5/HTTP با پشتیبانی از احراز هویت؛ تونل را واقعاً به مقصد باز می‌کند.</summary>
     private sealed class TestProxyServer : IAsyncDisposable
     {
         public int Port { get; private set; }
@@ -263,7 +326,15 @@ internal static class Program
         public bool RequireAuth { get; }
         public string User { get; }
         public string Pass { get; }
-        public List<string> Errors { get; } = new();
+
+        // شواهد دست‌دادن (برای assert در تست‌ها)
+        public volatile bool SawGreeting;
+        public volatile bool SawAuth;
+        public volatile bool AuthAccepted;
+        public volatile bool SawConnect;
+        public volatile string? AuthHeader;
+        public List<byte> LastMethods { get; } = new();
+
         private TcpListener? _listener;
         private readonly CancellationTokenSource _cts = new();
 
@@ -298,12 +369,10 @@ internal static class Program
                 try
                 {
                     var s = client.GetStream();
-                    if (Type == "SOCKS5")
-                        await HandleSocks(s);
-                    else
-                        await HandleHttp(s);
+                    if (Type == "SOCKS5") await HandleSocks(s);
+                    else await HandleHttp(s);
                 }
-                catch (Exception ex) { Errors.Add(ex.Message); }
+                catch { /* تست‌ها خودشان assert می‌کنند */ }
             }
         }
 
@@ -313,14 +382,16 @@ internal static class Program
             await ReadExact(s, h);
             var methods = new byte[h[1]];
             await ReadExact(s, methods);
-            bool needAuth = RequireAuth;
-            if (needAuth && !methods.Contains((byte)0x02))
+            SawGreeting = true;
+            lock (LastMethods) { LastMethods.Clear(); LastMethods.AddRange(methods); }
+
+            if (RequireAuth && !methods.Contains((byte)0x02))
             {
                 await s.WriteAsync(new byte[] { 0x05, 0xFF });
                 return;
             }
-            await s.WriteAsync(new byte[] { 0x05, (byte)(needAuth ? 0x02 : 0x00) });
-            if (needAuth)
+            await s.WriteAsync(new byte[] { 0x05, (byte)(RequireAuth ? 0x02 : 0x00) });
+            if (RequireAuth)
             {
                 var v = new byte[2];
                 await ReadExact(s, v);
@@ -328,23 +399,57 @@ internal static class Program
                 await ReadExact(s, u);
                 var plen = new byte[1];
                 await ReadExact(s, plen);
-                var p = new byte[plen[0]];
-                await ReadExact(s, p);
-                bool ok = Encoding.UTF8.GetString(u) == User && Encoding.UTF8.GetString(p) == Pass;
+                var pw = new byte[plen[0]];
+                await ReadExact(s, pw);
+                SawAuth = true;
+                bool ok = Encoding.UTF8.GetString(u) == User && Encoding.UTF8.GetString(pw) == Pass;
+                AuthAccepted = ok;
                 await s.WriteAsync(new byte[] { 0x01, (byte)(ok ? 0x00 : 0x01) });
                 if (!ok) return;
             }
-            // درخواست CONNECT
+
             var head = new byte[4];
             await ReadExact(s, head);
             byte atyp = head[3];
-            if (atyp == 0x03) { var l = new byte[1]; await ReadExact(s, l); await ReadExact(s, new byte[l[0]]); }
-            else if (atyp == 0x01) await ReadExact(s, new byte[4]);
-            else await ReadExact(s, new byte[16]);
-            await ReadExact(s, new byte[2]);
-            // پاسخ موفق std
-            await s.WriteAsync(new byte[] { 0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0 });
-            await ReplyHttp204(s);
+            string dest;
+            if (atyp == 0x03)
+            {
+                var l = new byte[1];
+                await ReadExact(s, l);
+                var hb = new byte[l[0]];
+                await ReadExact(s, hb);
+                dest = Encoding.ASCII.GetString(hb);
+            }
+            else if (atyp == 0x01)
+            {
+                var ip = new byte[4];
+                await ReadExact(s, ip);
+                dest = new IPAddress(ip).ToString();
+            }
+            else
+            {
+                var ip = new byte[16];
+                await ReadExact(s, ip);
+                dest = new IPAddress(ip).ToString();
+            }
+            var pb = new byte[2];
+            await ReadExact(s, pb);
+            int dport = (pb[0] << 8) | pb[1];
+            SawConnect = true;
+
+            // تونل واقعی به مقصد درخواستی
+            TcpClient upstream;
+            try { upstream = await ConnectUpstream(dest, dport, _cts.Token); }
+            catch
+            {
+                await s.WriteAsync(new byte[] { 0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0 });
+                return;
+            }
+            using (upstream)
+            {
+                await s.WriteAsync(new byte[] { 0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0 });
+                await Pipe(s, upstream.GetStream());
+            }
         }
 
         private async Task HandleHttp(NetworkStream s)
@@ -353,31 +458,82 @@ internal static class Program
             var one = new byte[1];
             while (!sb.ToString().Contains("\r\n\r\n"))
             {
-                int n = await s.ReadAsync(one);
+                int n = await s.ReadAsync(one, _cts.Token);
                 if (n <= 0) return;
                 sb.Append((char)one[0]);
             }
             string req = sb.ToString();
-            string? auth = req.Split("\r\n").FirstOrDefault(l => l.StartsWith("Proxy-Authorization:", StringComparison.OrdinalIgnoreCase));
+            var authLine = req.Split("\r\n")
+                .FirstOrDefault(l => l.StartsWith("Proxy-Authorization:", StringComparison.OrdinalIgnoreCase));
+            AuthHeader = authLine == null ? null : authLine["Proxy-Authorization:".Length..];
+
             if (RequireAuth)
             {
                 string expected = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(User + ":" + Pass));
-                if (auth == null || auth.Split(':', 2)[1].Trim() != expected[6..])
+                if (AuthHeader?.Trim() != expected)
                 {
+                    AuthAccepted = false;
                     await s.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n"));
                     return;
                 }
+                AuthAccepted = true;
             }
-            await s.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection established\r\n\r\n"));
-            await ReplyHttp204(s);
+
+            string target = req.Split(" ")[1];
+            int colon = target.LastIndexOf(':');
+            string dest = target[..colon];
+            int dport = int.Parse(target[(colon + 1)..]);
+
+            TcpClient upstream;
+            try { upstream = await ConnectUpstream(dest, dport, _cts.Token); }
+            catch
+            {
+                await s.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"));
+                return;
+            }
+            using (upstream)
+            {
+                await s.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection established\r\n\r\n"));
+                await Pipe(s, upstream.GetStream());
+            }
         }
 
-        private static async Task ReplyHttp204(NetworkStream s)
+        /// <summary>مقصدهای شناخته‌شده‌ی اینترنت در تست به سرور محلی هدایت می‌شوند تا تست به شبکه بیرونی نیاز نداشته باشد</summary>
+        public static int LocalTargetPort;
+
+        private static async Task<TcpClient> ConnectUpstream(string host, int port, CancellationToken ct)
         {
-            var buf = new byte[4096];
-            int n = await s.ReadAsync(buf);
-            if (n > 0)
-                await s.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"));
+            var tcp = new TcpClient();
+            if (LocalTargetPort > 0 && host is "ip-api.com" or "ipinfo.io" or "ipwho.is" or "speed.cloudflare.com"
+                or "cp.cloudflare.com" or "connectivitycheck.gstatic.com" or "example.test" or "www.digikala.com")
+            {
+                host = "127.0.0.1";
+                port = LocalTargetPort;
+            }
+            await tcp.ConnectAsync(host, port, ct);
+            return tcp;
+        }
+
+        private async Task Pipe(NetworkStream a, NetworkStream b)
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+            Task Copy(NetworkStream from, NetworkStream to) => Task.Run(async () =>
+            {
+                var buf = new byte[16 * 1024];
+                try
+                {
+                    while (!linked.IsCancellationRequested)
+                    {
+                        int n = await from.ReadAsync(buf, linked.Token);
+                        if (n <= 0) break;
+                        await to.WriteAsync(buf.AsMemory(0, n), linked.Token);
+                        await to.FlushAsync(linked.Token);
+                    }
+                }
+                catch { }
+                finally { try { linked.Cancel(); } catch { } }
+            });
+            await Task.WhenAny(Copy(a, b), Copy(b, a));
         }
 
         private static async Task ReadExact(NetworkStream s, byte[] b)
@@ -395,50 +551,81 @@ internal static class Program
         {
             _cts.Cancel();
             try { _listener?.Stop(); } catch { }
-            await Task.Delay(10);
+            await Task.Delay(20);
             _cts.Dispose();
         }
+    }
+
+    // ── احراز هویت فقط در مرحله‌ی «دست‌دادن» پروکسی بررسی می‌شود، پس CONNECT به یک مقصد دلخواه کافی است ──
+    private static Task<(bool ok, double ms, string err)> ConnectVia(string type, TestProxyServer px, string user, string pass) =>
+        Proxy.HttpsPingAsync(type, "127.0.0.1", px.Port, "127.0.0.1", "/x", 4000, user, pass, CancellationToken.None);
+
+    /// <summary>مقصدِ داخل تونل پروکسی: پاسخ JSON شبیه ip-api تا مسیر ExitIpAsync کامل تست شود</summary>
+    private static HttpServer StartTarget()
+    {
+        var target = new HttpServer("json");
+        TestProxyServer.LocalTargetPort = target.Port;
+        return target;
     }
 
     private static async Task SocksNoAuth()
     {
         await using var px = new TestProxyServer("SOCKS5");
         px.Start();
-        var r = await Proxy.HttpsPingAsync("SOCKS5", "127.0.0.1", px.Port, "127.0.0.1", "/x", 4000, "", "", CancellationToken.None);
-        Assert(r.ok, "expected OK, got: " + r.err);
+        var r = await ConnectVia("SOCKS5", px, "", "");
+        Assert(!r.ok, "expected quick failure when nothing listens on the target");
+        Assert(px.SawGreeting, "proxy never saw a SOCKS5 greeting");
+        Assert(px.LastMethods.Count == 1 && px.LastMethods[0] == 0x00, "expected single no-auth method");
+
+        // و مسیر موفقِ کامل تا مقصد HTTP داخل تونل (بدون TLS)
+        await using var target = StartTarget();
+        var exit = await Proxy.ExitIpAsync("SOCKS5", "127.0.0.1", px.Port, 4000, "", "", CancellationToken.None);
+        Assert(px.LastMethods.Count > 0 && px.LastMethods.Contains((byte)0x00), "no-auth method must be offered");
+        Assert(px.SawConnect, "SOCKS5 CONNECT request was not received");
+        Assert(exit != null && exit.Ip == "203.0.113.9", "tunnel should carry the target body, got: " + (exit?.Ip ?? "null"));
     }
 
     private static async Task SocksAuthOk()
     {
         await using var px = new TestProxyServer("SOCKS5", requireAuth: true, "user1", "s3cret");
         px.Start();
-        var r = await Proxy.HttpsPingAsync("SOCKS5", "127.0.0.1", px.Port, "127.0.0.1", "/x", 4000, "user1", "s3cret", CancellationToken.None);
-        Assert(r.ok, "expected OK, got: " + r.err);
+        await using var target = StartTarget();
+        var exit = await Proxy.ExitIpAsync("SOCKS5", "127.0.0.1", px.Port, 4000, "user1", "s3cret", CancellationToken.None);
+        Assert(px.SawAuth, "proxy did not receive the username/password sub-negotiation");
+        Assert(px.AuthAccepted, "correct credentials were rejected");
+        Assert(exit != null, "authenticated tunnel should reach the target");
     }
 
     private static async Task SocksAuthWrong()
     {
         await using var px = new TestProxyServer("SOCKS5", requireAuth: true, "user1", "s3cret");
         px.Start();
-        var r = await Proxy.HttpsPingAsync("SOCKS5", "127.0.0.1", px.Port, "127.0.0.1", "/x", 4000, "user1", "wrong", CancellationToken.None);
+        var r = await ConnectVia("SOCKS5", px, "user1", "wrong");
         Assert(!r.ok, "must fail with wrong password");
-        Assert(r.err.Contains("نام کاربری") || r.err.Contains("رمز") || r.err.Contains("auth"), "unclear error: " + r.err);
+        Assert(!px.AuthAccepted, "server should have rejected the credentials");
+        Assert(r.err.Contains("نام کاربری") || r.err.Contains("رمز"), "unclear error: " + r.err);
     }
 
     private static async Task HttpConnectBasic()
     {
         await using var px = new TestProxyServer("HTTP", requireAuth: true, "user2", "hunter2");
         px.Start();
-        var r = await Proxy.HttpsPingAsync("HTTP", "127.0.0.1", px.Port, "127.0.0.1", "/x", 4000, "user2", "hunter2", CancellationToken.None);
-        Assert(r.ok, "expected OK, got: " + r.err);
+        await using var target = StartTarget();
+        var exit = await Proxy.ExitIpAsync("HTTP", "127.0.0.1", px.Port, 4000, "user2", "hunter2", CancellationToken.None);
+        Assert(px.AuthHeader != null, "Proxy-Authorization header missing");
+        var expected = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("user2:hunter2"));
+        Assert(px.AuthHeader.Trim() == expected, "wrong Basic header: " + px.AuthHeader);
+        Assert(exit != null, "authenticated HTTP CONNECT should reach the target");
     }
 
     private static async Task HttpConnectNoAuth()
     {
         await using var px = new TestProxyServer("HTTP");
         px.Start();
-        var r = await Proxy.HttpsPingAsync("HTTP", "127.0.0.1", px.Port, "127.0.0.1", "/x", 4000, "", "", CancellationToken.None);
-        Assert(r.ok, "expected OK, got: " + r.err);
+        await using var target = StartTarget();
+        var exit = await Proxy.ExitIpAsync("HTTP", "127.0.0.1", px.Port, 4000, "", "", CancellationToken.None);
+        Assert(px.AuthHeader == null, "no credentials should be sent when user/pass are empty");
+        Assert(exit != null, "HTTP CONNECT should reach the target");
     }
 
     // ───────────── debounce ─────────────
