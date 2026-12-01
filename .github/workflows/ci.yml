@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 env:
   DOTNET_NOLOGO: true
@@ -53,6 +54,28 @@ jobs:
             Write-Output "::error title=Test failed::$($_.Line.Trim())"
           }
           exit $code
+
+      # لاگ‌های Actions ممکن است در برخی محیط‌ها در دسترس نباشد؛ نتیجه‌ی تست را در خودِ PR می‌گذاریم
+      - name: Post failure details to PR
+        if: failure() && github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let body = '### Test report — failures\n\n';
+            try {
+              const report = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/test-results.json', 'utf8'));
+              body += `passed: ${report.Passed}, failed: ${report.Failed}\n\n`;
+              for (const r of report.Results.filter(x => x.Status !== 'pass')) {
+                body += `- \`${r.Name}\`\n  \`\`\`\n  ${(r.Error || '').replace(/\n/g, '\n  ')}\n  ${(r.Detail || '')}\n  \`\`\`\n`;
+              }
+            } catch (e) {
+              body += 'no test-results.json — the run failed before producing results\n';
+            }
+            await github.rest.issues.createComment({
+              owner: context.repo.owner, repo: context.repo.repo,
+              issue_number: context.issue.number, body
+            });
 
       - name: Upload test report
         if: always()
