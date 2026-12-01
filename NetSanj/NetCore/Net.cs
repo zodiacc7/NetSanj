@@ -254,7 +254,7 @@ public static class Net
 
     private static int ContentLength(string head)
     {
-        var m = Regex.Match(head, "\r\nContent-Length:\s*(\d+)", RegexOptions.IgnoreCase);
+        var m = Regex.Match(head, @"\r\nContent-Length:\s*(\d+)", RegexOptions.IgnoreCase);
         return m.Success && int.TryParse(m.Groups[1].Value, out int v) ? v : -1;
     }
 
@@ -419,7 +419,7 @@ public static class Net
                 if (idx < 0) continue;
                 headEnd = idx + 4;
                 string head = Encoding.ASCII.GetString(arr, 0, idx);
-                var m = Regex.Match(head, "\r\nContent-Length:\s*(\d+)", RegexOptions.IgnoreCase);
+                var m = Regex.Match(head, @"\r\nContent-Length:\s*(\d+)", RegexOptions.IgnoreCase);
                 if (m.Success && long.TryParse(m.Groups[1].Value, out long cl)) contentLength = cl;
                 chunked = head.Contains("Transfer-Encoding: chunked", StringComparison.OrdinalIgnoreCase);
             }
@@ -484,7 +484,7 @@ public static class Net
                 int headerBytes = hb + 4;
                 string head = Encoding.ASCII.GetString(acc, 0, hb);
                 long cl = -1;
-                var m = Regex.Match(head, "\r\nContent-Length:\s*(\d+)", RegexOptions.IgnoreCase);
+                var m = Regex.Match(head, @"\r\nContent-Length:\s*(\d+)", RegexOptions.IgnoreCase);
                 if (m.Success && long.TryParse(m.Groups[1].Value, out long cv)) cl = cv;
                 bodyRoom = cl > 0 ? cl : want;
                 received += Math.Max(0, accLen - headerBytes);
