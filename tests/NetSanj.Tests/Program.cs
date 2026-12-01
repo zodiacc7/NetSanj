@@ -54,7 +54,7 @@ internal static class Program
         var sw = Stopwatch.StartNew();
         try
         {
-            await body.WaitAsync(TimeSpan.FromSeconds(30));
+            await body().WaitAsync(TimeSpan.FromSeconds(30));
             _pass++;
             Console.WriteLine($"  ✓ {name}  ({sw.ElapsedMilliseconds} ms)");
         }
