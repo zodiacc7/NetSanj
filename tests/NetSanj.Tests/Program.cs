@@ -841,7 +841,7 @@ internal static class Program
     private static async Task ModemPageHttp()
     {
         // صفحه‌ای که ۴۰۱ می‌دهد هنوز یعنی «مودم زنده است»
-        using var server = new HttpServer("401");
+        await using var server = new HttpServer("401");
         var page = await LocalNet.ProbePageAsync("127.0.0.1", server.Port, 3000);
         Assert(page.ok, "a 401 response still proves the modem is alive");
         Assert(page.code == 401, "code=" + page.code);
