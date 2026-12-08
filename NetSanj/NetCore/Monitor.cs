@@ -362,6 +362,9 @@ public sealed class NetMonitor
         else
             s.Level = 2;
 
+        // ── تشخیص «خانه یا بیرون» بر اساس سه لایه ──
+        s.Cause = ClassifyFault(s);
+
         // ── تشخیص فیلترشکن (دودویی) ──
         var p = s.Proxy;
         if (p != null && p.Enabled)
