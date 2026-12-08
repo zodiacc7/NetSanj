@@ -26,6 +26,14 @@ public sealed class AppSettings
 
     public int SpeedMb { get; set; } = 1;                  // حجم تست سرعت (مگابایت)
 
+    // ── شبکه محلی (مودم / وایفای) ──
+    public bool LocalEnabled { get; set; } = true;         // پایش مودم و لینک محلی
+    public string GatewayOverride { get; set; } = "";      // خالی = تشخیص خودکار (مثلاً 192.168.1.1)
+    public string ModemProbeUrl { get; set; } = "";        // خالی = ساخت خودکار از IP مودم
+    public bool GatewayPingEnabled { get; set; } = true;   // ICMP به مودم (اگر ویندوز اجازه دهد)
+    public bool GatewayHttpEnabled { get; set; } = true;   // درخواست HTTP به صفحه‌ی مودم
+    public int GatewayHttpPort { get; set; } = 80;
+
     public string[] DomesticSites { get; set; } =
     {
         "www.digikala.com",
@@ -178,8 +186,69 @@ public sealed class Snapshot
     public double VpnPingMs { get; set; }
     public bool VpnProxyAuth { get; set; }
 
+    // ── شبکه محلی و لینک ──
+    public LocalNetResult? Local { get; set; }
+    public LinkSignal? Signal { get; set; }
+    public FaultCause Cause { get; set; } = FaultCause.Unknown;
+
     // ── قطع‌شدن بررسی (کاربر Stop کرد) — برای اینکه آلارم الکی ساخته نشود ──
     public bool Cancelled { get; set; }
+}
+
+// ───────────────────────────── شبکه محلی (مودم و لینک) ─────────────────────────────
+
+/// <summary>نتیجه‌ی یک تست به مودم (پینگ ICMP یا صفحه‌ی HTTP)</summary>
+public sealed class HopResult
+{
+    public bool Ok { get; set; }
+    public double Ms { get; set; } = -1;
+    public string Error { get; set; } = "";
+}
+
+/// <summary>
+/// لایه‌ی محلی: آیا تا مودم (گیت‌وی/آی‌پی مودم) راه هست؟
+/// این لایه «مشکل داخل خانه» را از «مشکل بیرون» جدا می‌کند.
+/// </summary>
+public sealed class LocalNetResult
+{
+    public bool Enabled { get; set; }
+    public string GatewayIp { get; set; } = "";        // گیت‌وی پیش‌فرض سیستم
+    public string ModemIp { get; set; } = "";          // آدرس صفحه‌ی مودم (اگر معلوم باشد)
+    public string InterfaceName { get; set; } = "";    // نام آداپتور، مثل Wi-Fi
+    public string InterfaceType { get; set; } = "";    // WiFi | Ethernet | WWAN | ...
+    public bool GatewayReachable { get; set; }
+    public double GatewayMs { get; set; } = -1;
+    public double GatewayJitterMs { get; set; }
+    public int GatewayLossPct { get; set; }
+    public bool ModemPageReachable { get; set; }
+    public string ModemPageNote { get; set; } = "";    // توضیح اگر فقط ICMP کار کرد
+    public bool ModemReachable { get; set; }
+    public double ModemMs { get; set; } = -1;
+    public string Error { get; set; } = "";
+}
+
+/// <summary>سیگنال لینک رادیویی (وای‌فای یا مودم LTE)</summary>
+public sealed class LinkSignal
+{
+    public bool Enabled { get; set; }
+    public string Kind { get; set; } = "";             // WiFi | Lte | None
+    public string Ssid { get; set; } = "";
+    public int SignalPct { get; set; } = -1;           // 0..100
+    public double RssiDbm { get; set; } = double.NaN;  // مثلاً -58
+    public int LinkMbps { get; set; } = -1;            // سرعت لینک رادیویی
+    public string Note { get; set; } = "";             // منبع یا دلیل نبودِ داده
+}
+
+/// <summary>تشخیص علت با مقایسه‌ی سه لایه: وای‌فای/مودم → اپراتور/اینترنت</summary>
+public enum FaultCause
+{
+    Unknown,
+    AllGood,        // همه سالم
+    Wifi,           // سیگنال شدیداً ضعیف → مشکل وای‌فای
+    Modem,          // به مودم نمی‌رسیم → مشکل مودم/وای‌فای/بستر محلی
+    Operator,       // مودم سالم، اینترنت بیرون قطع → مشکل اپراتور (TD-LTE/ISP)
+    Internet,       // مودم سالم و سایت داخلی هم پاسخ می‌دهد ولی بین‌الملل قطع (فیلترینگ/مسیر)
+    External        // مودم سالم، همه‌ی مقاصد بیرونی قطع
 }
 
 public sealed class Transition

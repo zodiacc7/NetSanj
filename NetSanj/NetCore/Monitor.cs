@@ -94,6 +94,7 @@ public sealed class NetMonitor
         Vpn = p.Vpn, VpnCase = p.VpnCase, VpnCountry = p.VpnCountry, VpnIsp = p.VpnIsp, VpnIp = p.VpnIp,
         VpnProxyType = p.VpnProxyType, VpnProxyHost = p.VpnProxyHost, VpnProxyPort = p.VpnProxyPort,
         VpnPingMs = p.VpnPingMs, VpnProxyAuth = p.VpnProxyAuth,
+        Local = p.Local, Signal = p.Signal, Cause = p.Cause,
     };
 
     private async Task<Snapshot> CheckOnceCoreAsync(CancellationToken ct, bool fetchGeo)
@@ -101,6 +102,9 @@ public sealed class NetMonitor
         Net.TimeoutMs = Settings.TimeoutMs;
         var snap = new Snapshot { Time = DateTime.Now };
         snap.Metered = Net.IsMetered();
+
+        // ── لایه‌ی محلی (مودم/وای‌فای) — قبل از تست‌های بیرونی، چون این‌ها اینترنت مصرف نمی‌کنند ──
+        var localTask = Settings.LocalEnabled ? CheckLocalAsync(ct) : null;
 
         // ── بین‌الملل (موازی) ──
         var cfTask = Net.HttpPingAsync("cp.cloudflare.com", 443, true, "/generate_204", ct);
@@ -167,6 +171,19 @@ public sealed class NetMonitor
             snap.Proxy = await CheckProxyAsync(ct);
         }
 
+        // ── نتیجه‌ی لایه‌ی محلی (اگر زمانش رسیده باشد) ──
+        if (localTask != null)
+        {
+            try
+            {
+                var (local, signal) = await localTask;
+                snap.Local = local;
+                if (signal != null) snap.Signal = signal;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch { }
+        }
+
         Evaluate(snap);
         Last = snap;
         lock (_events)
@@ -206,6 +223,113 @@ public sealed class NetMonitor
         return p;
     }
 
+    // ───────────── لایه‌ی محلی: مودم و لینک رادیویی ─────────────
+
+    private DateTime _lastLocalProbe = DateTime.MinValue;
+    private LocalNetResult? _lastLocal;
+    private LinkSignal? _lastSignal;
+
+    /// <summary>
+    /// تست محلی: گیت‌وی/مودم با ICMP و HTTP، و سیگنال وای‌فای/مودم LTE.
+    /// برای کم‌مصرفی، سیگنال و صفحه‌ی مودم فقط هر ۳۰ ثانیه خوانده می‌شوند؛
+    /// اما وقتی اینترنت بیرون قطع است، هر بررسی (هر ۵ ثانیه) دوباره تست می‌شود
+    /// تا لحظه‌ی برگشتن مودم دقیق مشخص شود.
+    /// </summary>
+    private async Task<(LocalNetResult?, LinkSignal?)> CheckLocalAsync(CancellationToken ct)
+    {
+        bool down = Last?.Level >= 2;
+        var age = DateTime.Now - _lastLocalProbe;
+        bool due = down ? age.TotalSeconds > 2 : age.TotalSeconds > 30;
+
+        if (!due && _lastLocal != null)
+            return (_lastLocal, _lastSignal);
+
+        var r = new LocalNetResult { Enabled = true };
+        try
+        {
+            var ad = LocalNet.DetectAdapter(Settings.GatewayOverride);
+            if (ad == null)
+            {
+                r.Error = "گیت‌وی/آداپتور فعال پیدا نشد";
+                _lastLocal = r; _lastLocalProbe = DateTime.Now;
+                return (r, _lastSignal);
+            }
+
+            r.InterfaceName = ad.InterfaceName;
+            r.InterfaceType = ad.Type;
+            r.GatewayIp = ad.GatewayIp;
+            r.ModemIp = LocalNet.GuessModemIp(ad.GatewayIp, ad.LocalIp);
+
+            // ۱) ICMP به گیت‌وی (سبک‌ترین راه تشخیص «مودم زنده است»)
+            if (Settings.GatewayPingEnabled && ad.GatewayIp.Length > 0)
+            {
+                var ping = await LocalNet.PingAsync(ad.GatewayIp, 3, Math.Min(700, Settings.TimeoutMs), ct);
+                r.GatewayReachable = ping.ok;
+                r.GatewayMs = ping.avgMs;
+                r.GatewayJitterMs = ping.jitterMs;
+                r.GatewayLossPct = ping.lossPct;
+                r.Error = ping.err;
+            }
+
+            // ۲) HTTP به صفحه‌ی مودم (اگر ICMP مسدود باشد یا برای تأیید)
+            bool needHttp = Settings.GatewayHttpEnabled && (!r.GatewayReachable || r.GatewayMs < 0);
+            if (Settings.GatewayHttpEnabled && (needHttp || ad.GatewayIp.Length > 0))
+            {
+                string? bestBody = null;
+                bool anyOk = false;
+                double bestMs = -1;
+                int bestCode = 0;
+                foreach (var cand in LocalNet.ModemCandidates(ad.GatewayIp, ad.LocalIp).Take(2))
+                {
+                    var page = await LocalNet.ProbePageAsync(cand, Settings.GatewayHttpPort,
+                        Math.Min(1800, Settings.TimeoutMs), ct, Settings.ModemProbeUrl.Length > 0 ? Settings.ModemProbeUrl : null);
+                    if (page.ok)
+                    {
+                        anyOk = true;
+                        if (bestMs < 0 || page.ms < bestMs) { bestMs = page.ms; bestCode = page.code; bestBody = page.text; }
+                        r.ModemIp = cand;
+                        if (r.GatewayIp.Length == 0) { r.GatewayIp = cand; }
+                        break;   // اولین پاسخ کافی است
+                    }
+                }
+                r.ModemPageReachable = anyOk;
+                if (anyOk)
+                {
+                    if (!r.GatewayReachable) { r.GatewayReachable = true; r.GatewayMs = bestMs; }
+                    r.ModemMs = bestMs;
+                    // ۳) اگر صفحه‌ی مودم، اطلاعات LTE دارد بخوانیم
+                    var lte = await LocalNet.TryReadLteModemAsync(r.ModemIp, Settings.GatewayHttpPort, bestBody ?? "", bestCode is 401 or 403, ct);
+                    if (lte.SignalPct >= 0 || lte.RssiDbm is not double.NaN || lte.Note.Length > 0)
+                        _lastSignal = lte;
+                }
+                else if (r.GatewayReachable)
+                {
+                    r.ModemPageNote = "مودم به پینگ جواب می‌دهد ولی صفحه‌ی وب ندارد";
+                }
+            }
+
+            r.ModemReachable = r.GatewayReachable || r.ModemPageReachable;
+
+            // ۴) سیگنال وای‌فای (فقط وقتی روی وای‌فای هستیم)
+            if (ad.IsWireless)
+            {
+                var wifi = await LocalNet.GetWifiSignalAsync(ct);
+                wifi.LinkMbps = (int)Math.Min(int.MaxValue, ad.LinkSpeedBps / 1_000_000);
+                _lastSignal = wifi;
+            }
+            else if (_lastSignal == null || _lastSignal.Kind == "WiFi")
+            {
+                _lastSignal = new LinkSignal { Enabled = true, Kind = ad.Type, Note = "اتصال کابلی — سیگنال رادیویی لازم نیست" };
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) { r.Error = ex.GetType().Name; }
+
+        _lastLocal = r;
+        _lastLocalProbe = DateTime.Now;
+        return (r, _lastSignal);
+    }
+
     // ───────────── ارزیابی وضعیت ─────────────
 
     public static void Evaluate(Snapshot s)
@@ -237,6 +361,9 @@ public sealed class NetMonitor
             s.Level = 3;
         else
             s.Level = 2;
+
+        // ── تشخیص «خانه یا بیرون» بر اساس سه لایه ──
+        s.Cause = ClassifyFault(s);
 
         // ── تشخیص فیلترشکن (دودویی) ──
         var p = s.Proxy;
@@ -285,6 +412,48 @@ public sealed class NetMonitor
         {
             VerdictFromDirectGeo(s);
         }
+    }
+
+    /// <summary>
+    /// «مشکل داخل خانه است یا بیرون؟»
+    ///
+    /// ابتدا لایه‌ی محلی (تا مودم) را می‌سنجیم:
+    ///   • به مودم نمی‌رسیم            → مشکل مودم/وای‌فای/بستر محلی (Modem)
+    ///   • سیگنال وای‌فای خیلی ضعیف    → مشکل وای‌فای (Wifi) — حتی اگر اینترنت وصل باشد
+    ///   • مودم سالم ولی هیچ مقصد بیرونی جواب نمی‌دهد → مشکل اپراتور/TD-LTE (Operator)
+    ///   • مودم سالم و سایت داخلی جواب می‌دهد ولی بین‌الملل نه → فیلترینگ/مسیر خارج (Internet)
+    ///   • همه سالم                   → AllGood
+    /// </summary>
+    public static FaultCause ClassifyFault(Snapshot s)
+    {
+        var local = s.Local;
+        bool localOn = local != null && local.Enabled;
+        bool modemDown = localOn && local!.GatewayIp.Length > 0 && !local.ModemReachable;
+        bool modemOk = localOn && local!.ModemReachable;
+
+        // ۱) به مودم نمی‌رسیم → مشکل داخل خانه
+        if (modemDown) return FaultCause.Modem;
+
+        // ۲) سیگنال وای‌فای شدیداً ضعیف، مستقل از وضعیت اینترنت علت محتمل است
+        var sig = s.Signal;
+        bool weakWifi = sig != null && sig.Kind == "WiFi" && sig.SignalPct >= 0 && sig.SignalPct < 30;
+
+        bool intlOk = s.Intl.Ok;
+        bool domOk = s.Domestic.Ok;
+
+        if (intlOk && domOk)
+            return weakWifi ? FaultCause.Wifi : FaultCause.AllGood;
+
+        // ۳) مودم سالم است ولی بیرون وصل نیست → تقصیر بیرون
+        if (modemOk)
+        {
+            if (!intlOk && domOk) return FaultCause.Internet;   // داخلی هست، بین‌الملل نه → فیلترینگ/مسیر
+            if (!intlOk && !domOk) return FaultCause.Operator;  // هیچ چیز بیرون نیست → اپراتور
+            return FaultCause.Operator;
+        }
+
+        if (!intlOk && domOk) return FaultCause.Internet;
+        return FaultCause.Unknown;
     }
 
     private static void SetGeo(Snapshot s, GeoInfo g)

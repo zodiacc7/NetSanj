@@ -316,6 +316,91 @@
                 </Border>
             </TabItem>
 
+            <!-- ─── مودم و خانه ─── -->
+            <TabItem x:Name="TabLocalItem" Header="مودم و خانه">
+                <Border Style="{StaticResource Card}">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel>
+                            <TextBlock x:Name="LocalIntroText" Style="{StaticResource Muted}" TextWrapping="Wrap"
+                                       Text="این بخش می‌گوید مشکل داخل خانه است یا بیرون."/>
+
+                            <!-- تشخیص -->
+                            <Border x:Name="CauseBox" Background="#16202D" CornerRadius="9" Padding="12" Margin="0,12,0,0"
+                                    BorderThickness="1" BorderBrush="#2A3546">
+                                <StackPanel>
+                                    <TextBlock x:Name="LblCause" Text="تشخیص: مشکل کجاست؟" Style="{StaticResource H2}"/>
+                                    <TextBlock x:Name="CauseText" Text="—" FontSize="13" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- سه لایه -->
+                            <Grid Margin="0,14,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+
+                                <!-- لایه ۱: مودم -->
+                                <Border Grid.Column="0" Background="{StaticResource Card2Brush}" CornerRadius="9" Padding="12" Margin="0,0,6,0">
+                                    <StackPanel>
+                                        <TextBlock x:Name="LblGateway" Text="گیت‌وی (مودم)" Style="{StaticResource Muted}"/>
+                                        <TextBlock x:Name="GatewayIpText" Text="—" FontWeight="SemiBold" Margin="0,4,0,0"
+                                                   FlowDirection="LeftToRight" TextTrimming="CharacterEllipsis"/>
+                                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                            <Ellipse x:Name="GatewayDot" Width="9" Height="9" Fill="#3A4655" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="GatewayStateText" Text="—" Margin="7,0,0,0" FontSize="12" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                        <TextBlock x:Name="GatewayPingText" Text="—" Style="{StaticResource Muted}" Margin="0,4,0,0"
+                                                   FlowDirection="LeftToRight"/>
+                                        <TextBlock x:Name="ModemPageText" Text="—" Style="{StaticResource Muted}" Margin="0,2,0,0"
+                                                   TextWrapping="Wrap" FontSize="11.5"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- لایه ۲: سیگنال -->
+                                <Border Grid.Column="1" Background="{StaticResource Card2Brush}" CornerRadius="9" Padding="12" Margin="3,0,3,0">
+                                    <StackPanel>
+                                        <TextBlock x:Name="LblSignal" Text="سیگنال" Style="{StaticResource Muted}"/>
+                                        <TextBlock x:Name="SignalKindText" Text="—" FontWeight="SemiBold" Margin="0,4,0,0"/>
+                                        <Grid Margin="0,8,0,0" Height="8">
+                                            <Border Background="#232C39" CornerRadius="4"/>
+                                            <Border x:Name="SignalBar" Background="#35D07F" CornerRadius="4" HorizontalAlignment="Left" Width="0"/>
+                                        </Grid>
+                                        <TextBlock x:Name="SignalDetailText" Text="—" Style="{StaticResource Muted}" Margin="0,6,0,0"
+                                                   TextTrimming="CharacterEllipsis" FontSize="11.5"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- لایه ۳: بیرون -->
+                                <Border Grid.Column="2" Background="{StaticResource Card2Brush}" CornerRadius="9" Padding="12" Margin="6,0,0,0">
+                                    <StackPanel>
+                                        <TextBlock x:Name="LblIsp" Text="اتصال بیرون (اپراتور)" Style="{StaticResource Muted}"/>
+                                        <TextBlock x:Name="UplinkText" Text="—" FontWeight="SemiBold" Margin="0,4,0,0"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                            <Ellipse x:Name="UplinkDot" Width="9" Height="9" Fill="#3A4655" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="UplinkStateText" Text="—" Margin="7,0,0,0" FontSize="12" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                        <TextBlock x:Name="UplinkDetailText" Text="—" Style="{StaticResource Muted}" Margin="0,4,0,0"
+                                                   TextWrapping="Wrap" FontSize="11.5"/>
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+
+                            <!-- راهنما -->
+                            <Border Background="#10151C" CornerRadius="9" Padding="12" Margin="0,12,0,0">
+                                <StackPanel>
+                                    <TextBlock x:Name="LblLocalHint" Text="چطور بخوانم؟" Style="{StaticResource Muted}" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="LocalHintText" Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,5,0,0" FontSize="11.5"
+                                               Text="مودم پاسخ می‌دهد یعنی وای‌فای و مودم سالم‌اند؛ اگر اینترنت نیامد، تقصیر اپراتور است."/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Border>
+            </TabItem>
+
             <!-- ─── فیلترشکن ─── -->
             <TabItem x:Name="TabVpnItem" Header="فیلترشکن">
                 <Border Style="{StaticResource Card}">
@@ -557,6 +642,33 @@
 
                             <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,16,0,14"/>
 
+                            <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,16,0,14"/>
+
+                            <TextBlock x:Name="LblLocalSection" Text="شبکه محلی و مودم" Style="{StaticResource H2}"/>
+                            <CheckBox x:Name="LocalCheck" Content="تست مودم و سیگنال وای‌فای (بدون مصرف اینترنت)" IsChecked="True" Margin="0,10,0,0"/>
+                            <Grid Margin="0,10,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="110"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,6,0">
+                                    <TextBlock x:Name="LblGatewayOverride" Text="آدرس مودم (اختیاری)" Style="{StaticResource Muted}" Margin="0,0,0,6"/>
+                                    <TextBox x:Name="GatewayBox" Text=""/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Margin="6,0,0,0">
+                                    <TextBlock x:Name="LblModemPort" Text="پورت صفحه‌ی مودم" Style="{StaticResource Muted}" Margin="0,0,0,6"/>
+                                    <TextBox x:Name="ModemPortBox" Text="80" PreviewTextInput="ProxyPort_PreviewTextInput"/>
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock x:Name="GatewayHint" Style="{StaticResource Muted}" Margin="0,6,0,0" TextWrapping="Wrap"
+                                       Text="خالی = تشخیص خودکار. برای مودم TD-LTE معمولاً همان گیت‌وی است (مثلاً 192.168.8.1)."/>
+                            <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                <CheckBox x:Name="GatewayPingCheck" Content="پینگ ICMP به مودم" IsChecked="True"/>
+                                <CheckBox x:Name="GatewayHttpCheck" Content="درخواست صفحه‌ی مودم" IsChecked="True" Margin="18,0,0,0"/>
+                            </StackPanel>
+
+                            <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,16,0,14"/>
+
                             <TextBlock x:Name="LblDataSection" Text="درباره مصرف داده" Style="{StaticResource H2}"/>
                             <TextBlock x:Name="DataNote" Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,6,0,0"/>
 
@@ -587,7 +699,7 @@
                        TextTrimming="CharacterEllipsis"/>
             <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Left" Margin="12,0,0,0">
                 <Ellipse x:Name="FooterDot" Width="7" Height="7" Fill="#35D07F" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                <TextBlock x:Name="FooterVersion" Style="{StaticResource Muted}" FlowDirection="LeftToRight" Text="NetSanj 1.2.0"/>
+                <TextBlock x:Name="FooterVersion" Style="{StaticResource Muted}" FlowDirection="LeftToRight" Text="NetSanj 1.3.0"/>
             </StackPanel>
         </Grid>
     </Grid>

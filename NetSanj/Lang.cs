@@ -23,6 +23,7 @@ public static class Lang
     // ───────────── تب‌ها ─────────────
     public static string TabIntl => T("بین‌الملل", "International");
     public static string TabDomestic => T("داخلی", "Domestic");
+    public static string TabLocal => T("مودم و خانه", "Modem & Home");
     public static string TabVpn => T("فیلترشکن", "VPN / Proxy");
     public static string TabAlarm => T("آلارم و تاریخچه", "Alarm & History");
     public static string TabSettings => T("تنظیمات", "Settings");
@@ -84,6 +85,68 @@ public static class Lang
     public static string LatMid => T("متوسط", "ok");
     public static string LatSlow => T("کند", "slow");
     public static string SlowSites(int n) => T($"{n} سایت کند (بیش از ۱٫۵ ثانیه)", $"{n} slow site(s) over 1.5 s");
+
+    // ───────────── مودم / شبکه محلی ─────────────
+    public static string LocalIntro => T(
+        "این بخش می‌گوید مشکل داخل خانه است یا بیرون. اول به مودم می‌رسیم؟ بعد مودم به اینترنت بیرون وصل است؟",
+        "This tab tells you whether the problem is inside your home or outside. First: can we reach the modem? Then: is the modem reaching the internet?");
+    public static string LblGateway => T("گیت‌وی (مودم)", "Gateway (modem)");
+    public static string LblModem => T("صفحه‌ی مودم", "Modem page");
+    public static string LblGatewayPing => T("پینگ به مودم", "Ping to modem");
+    public static string LblSignal => T("سیگنال", "Signal");
+    public static string LblLink => T("لینک", "Link");
+    public static string LblIsp => T("اتصال بیرون (اپراتور)", "Uplink (operator)");
+    public static string LocalReachable => T("می‌رسیم", "reachable");
+    public static string LocalUnreachable => T("نمی‌رسیم", "unreachable");
+    public static string LocalUnknown => T("نامشخص", "unknown");
+    public static string LocalNone => T("—", "—");
+    public static string LocalModemNoPage => T("مودم پینگ می‌دهد ولی صفحه‌ی وب ندارد", "modem answers ping but has no web page");
+    public static string LocalModemAuth => T("صفحه‌ی مودم رمز دارد (پاسخ داد)", "modem page is password-protected (it answered)");
+    public static string LocalNoAdapter => T("آداپتور فعال با گیت‌وی پیدا نشد — اگر IP مودم را می‌دانید در تنظیمات وارد کنید.",
+        "No active adapter with a gateway was found — enter your modem IP in Settings.");
+    public static string LocalWifiSignal(int pct) => T($"سیگنال وای‌فای {pct}٪", $"Wi-Fi signal {pct}%");
+    public static string LocalCable => T("کابلی", "Cable");
+    public static string LocalLte => T("LTE", "LTE");
+    public static string LocalSignalExcellent => T("عالی", "excellent");
+    public static string LocalSignalGood => T("خوب", "good");
+    public static string LocalSignalFair => T("ضعیف", "fair");
+    public static string LocalSignalBad => T("خیلی ضعیف", "bad");
+
+    public static string CauseTitle => T("تشخیص: مشکل کجاست؟", "Diagnosis: where is the problem?");
+    public static string Cause(FaultCause c) => c switch
+    {
+        FaultCause.AllGood => T("اتصال سالم است — همه‌ی لایه‌ها (خانه و بیرون) پاسخ می‌دهند.",
+            "Connection is healthy — home and outside all answer."),
+        FaultCause.Wifi => T("مشکل وای‌فای: سیگنال بسیار ضعیف است. نزدیک‌تر به مودم بروید یا آنتن/کانال را بررسی کنید.",
+            "Wi-Fi problem: the signal is very weak. Move closer to the modem or check the antenna/channel."),
+        FaultCause.Modem => T("مشکل داخل خانه: به مودم نمی‌رسیم. مودم خاموش/ری‌استارت‌شده، وای‌فای قطع، یا آدرس گیت‌وی عوض شده. مودم را ری‌استارت کنید و اتصال وای‌فای را بررسی کنید.",
+            "Problem inside the home: the modem is unreachable. The modem may be off/rebooting, Wi-Fi disconnected, or the gateway address changed. Restart the modem and check the Wi-Fi link."),
+        FaultCause.Operator => T("مودم سالم است ولی اینترنت بیرون قطع است → مشکل اپراتور (TD-LTE/ISP): آنتن، ترافیک، یا قطعی منطقه. مودم را ری‌استارت کنید و اگر ادامه داشت با اپراتور تماس بگیرید.",
+            "The modem is fine but the outside internet is down → operator side (TD-LTE/ISP): antenna, quota, or area outage. Restart the modem, and contact the operator if it persists."),
+        FaultCause.Internet => T("مودم و سایت‌های داخلی وصل‌اند ولی بین‌الملل قطع است → فیلترینگ/اختلال مسیر خارج، نه مودم و نه اپراتور.",
+            "The modem and domestic sites work, but international is down → filtering/routing issue abroad, not your modem or operator."),
+        _ => T("برای تشخیص، به نتایج لایه‌ی محلی نیاز است (چند بررسی صبر کنید).",
+            "Diagnosis needs local-layer results (wait for a few checks).")
+    };
+    public static string CauseShort(FaultCause c) => c switch
+    {
+        FaultCause.Wifi => T("وای‌فای", "Wi-Fi"),
+        FaultCause.Modem => T("مودم / خانه", "Modem / home"),
+        FaultCause.Operator => T("اپراتور", "Operator"),
+        FaultCause.Internet => T("فیلترینگ / مسیر خارج", "Filtering / route"),
+        FaultCause.AllGood => T("سالم", "healthy"),
+        _ => T("نامشخص", "unknown")
+    };
+
+    // تنظیمات لایه‌ی محلی
+    public static string LocalSettingsTitle => T("شبکه محلی و مودم", "Local network & modem");
+    public static string LocalEnabledLbl => T("تست مودم و سیگنال وای‌فای (بدون مصرف اینترنت)", "Test the modem and Wi-Fi signal (no internet usage)");
+    public static string GatewayOverrideLbl => T("آدرس مودم (اختیاری)", "Modem address (optional)");
+    public static string GatewayOverrideHint => T("خالی = تشخیص خودکار. برای مودم TD-LTE معمولاً همان گیت‌وی است (مثلاً 192.168.8.1).",
+        "Empty = auto-detect. For a TD-LTE modem it is usually the gateway (e.g. 192.168.8.1).");
+    public static string GatewayPingLbl => T("پینگ ICMP به مودم", "ICMP ping to the modem");
+    public static string GatewayHttpLbl => T("درخواست صفحه‌ی مودم", "Request the modem web page");
+    public static string GatewayHttpPortLbl => T("پورت صفحه‌ی مودم", "Modem page port");
 
     // ───────────── فیلترشکن ─────────────
     public static string ProxyEnableLbl => T("تست و پایش از مسیر فیلترشکن (پروکسی)", "Test and monitor through the VPN (proxy)");
@@ -205,6 +268,7 @@ public static class Lang
         _ => T("اتصال کامل قطع شد", "Connection fully lost")
     };
     public static string EvBalloonDownTitle => T("اتصال قطع شد", "Connection lost");
+    public static string EvBalloonCause(FaultCause c) => T("علت: ", "Cause: ") + CauseShort(c);
     public static string EvBalloonUpTitle => T("اتصال وصل شد", "Connection restored");
     public static string EvBalloonUnstableTitle => T("اتصال ناپایدار", "Connection unstable");
     public static string EvBalloonVpnUpTitle => T("فیلترشکن فعال شد", "VPN is on");
@@ -249,7 +313,7 @@ public static class Lang
     public static string ResetSettingsBody => T("همه تنظیمات به مقادیر پیش‌فرض برمی‌گردد. تاریخچه پاک نمی‌شود.", "All settings return to defaults. History is kept.");
     public static string ResetDone => T("تنظیمات به پیش‌فرض برگشت", "Settings were reset");
     public static string DataPathLbl => T("محل ذخیره تنظیمات و تاریخچه", "Settings and history are stored in");
-    public static string AppVersion => "1.2.0";
+    public static string AppVersion => "1.3.0";
 
     // ───────────── فوتر/عمومی ─────────────
     public static string LastCheck(DateTime t, int normal, int fast) => T(

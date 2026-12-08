@@ -69,6 +69,11 @@ internal static class Program
         await Test("Monitor: debounce قطعی (۲ نمونه) و بهبودی فوری", DebounceLogic);
         await Test("Monitor: قطعی گذرای یک‌نمونه‌ای آلارم نمی‌سازد", DebounceTransient);
         await Test("Geo: تجزیه JSON هر سه منبع", GeoParsing);
+        await Test("Local: هر پنج سناریوی «خانه یا بیرون»", FaultClassification);
+        await Test("Local: تشخیص سیگنال وای‌فای ضعیف به‌عنوان علت", WeakWifiDetection);
+        await Test("Local: تبدیل درصد سیگنال ↔ dBm", SignalConversion);
+        await Test("Local: خواندن سیگنال/اپراتور از صفحه‌ی مودم LTE", LtePageParsing);
+        await Test("Local: صفحه‌ی مودم با پاسخ 401 هم «زنده» حساب می‌شود", ModemPageHttp);
 
         Console.WriteLine("──────────────────────────────────────────────");
         TestKit.WriteReport(_report);
@@ -293,12 +298,13 @@ internal static class Program
                             "body" => Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\nEXTRA-BODY-BYTES"),
                             "close" => Encoding.ASCII.GetBytes("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"),
                             "json" => JsonResponse(),
+                            "401" => Encoding.ASCII.GetBytes("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
                             _ => Encoding.ASCII.GetBytes("HTTP/1.1 204 No Content\r\nConnection: keep-alive\r\n\r\n"),
                         };
                         await s.WriteAsync(resp, _cts.Token);
                         await s.FlushAsync(_cts.Token);
 
-                        if (_mode is "close" or "body" or "json") return;   // هر اتصال یک پاسخ، سپس بسته می‌شود
+                        if (_mode is "close" or "body" or "json" or "401") return;   // هر اتصال یک پاسخ، سپس بسته می‌شود
                     }
                 }
                 catch { /* لغو یا بستن اتصال */ }
@@ -728,6 +734,121 @@ internal static class Program
         var (c, pc) = Pair(1, 3);
         Assert(mon.DebounceLevel(c, pc) == null, "new transient must not fire");
         return Task.CompletedTask;
+    }
+
+    // ───────────── شبکه‌ی محلی (مودم/خانه) ─────────────
+
+    private static Snapshot LocalSnap(bool intlOk, bool domOk, bool? modemReachable, int wifiPct = -1, string kind = "WiFi")
+    {
+        return new Snapshot
+        {
+            Intl = new IntlResult { Ok = intlOk, AvgMs = intlOk ? 80 : -1 },
+            Domestic = new DomesticResult { Ok = domOk, AvgMs = domOk ? 300 : -1 },
+            Local = modemReachable == null ? null : new LocalNetResult
+            {
+                Enabled = true, GatewayIp = "192.168.1.1", ModemIp = "192.168.1.1",
+                ModemReachable = modemReachable.Value, GatewayReachable = modemReachable.Value,
+            },
+            Signal = wifiPct < 0 ? null : new LinkSignal { Enabled = true, Kind = kind, SignalPct = wifiPct },
+        };
+    }
+
+    private static Task FaultClassification()
+    {
+        // ۱) همه سالم
+        var a = LocalSnap(true, true, true, 85);
+        NetMonitor.Evaluate(a);
+        Assert(a.Cause == FaultCause.AllGood, "all-good → " + a.Cause);
+
+        // ۲) به مودم نمی‌رسیم (اینترنت هم قطع) → مشکل خانه
+        var b = LocalSnap(false, false, false);
+        NetMonitor.Evaluate(b);
+        Assert(b.Cause == FaultCause.Modem, "modem down → " + b.Cause);
+
+        // ۳) مودم سالم، هیچ چیز بیرون نیست → اپراتور
+        var c = LocalSnap(false, false, true);
+        NetMonitor.Evaluate(c);
+        Assert(c.Cause == FaultCause.Operator, "operator → " + c.Cause);
+
+        // ۴) مودم سالم، داخلی هست ولی بین‌الملل نه → فیلترینگ/مسیر
+        var d = LocalSnap(false, true, true);
+        NetMonitor.Evaluate(d);
+        Assert(d.Cause == FaultCause.Internet, "internet route → " + d.Cause);
+
+        // ۵) مودم سالم، اینترنت هم سالم ولی سیگنال خیلی ضعیف → وای‌فای
+        var e = LocalSnap(true, true, true, 15);
+        NetMonitor.Evaluate(e);
+        Assert(e.Cause == FaultCause.Wifi, "weak wifi → " + e.Cause);
+        return Task.CompletedTask;
+    }
+
+    private static Task WeakWifiDetection()
+    {
+        // حتی وقتی اینترنت کاملاً قطع است ولی مودم سالم و سیگنال بد،
+        // «خارج از خانه» است نه «وای‌فای» — چون اتصال تا مودم برقرار است
+        var s = LocalSnap(false, false, true, 12);
+        NetMonitor.Evaluate(s);
+        Assert(s.Cause == FaultCause.Operator, "wifi weak but modem ok → operator, got " + s.Cause);
+
+        // وای‌فای ضعیف + همه‌چیز سالم → هشدار وای‌فای
+        var t = LocalSnap(true, true, true, 20);
+        NetMonitor.Evaluate(t);
+        Assert(t.Cause == FaultCause.Wifi, "expected Wifi");
+
+        // سیگنال خوب + همه سالم → سالم
+        var u = LocalSnap(true, true, true, 90);
+        NetMonitor.Evaluate(u);
+        Assert(u.Cause == FaultCause.AllGood, "expected AllGood");
+        return Task.CompletedTask;
+    }
+
+    private static Task SignalConversion()
+    {
+        // درصد ویندوز: ۱۰۰٪ → −۵۰dBm، ۰٪ → −۱۰۰dBm، ۵۰٪ → −۷۵dBm
+        Assert(Math.Abs(LocalNet.PercentToDbm(100) - (-50)) < 0.01, "100% → " + LocalNet.PercentToDbm(100));
+        Assert(Math.Abs(LocalNet.PercentToDbm(0) - (-100)) < 0.01, "0% → " + LocalNet.PercentToDbm(0));
+        Assert(Math.Abs(LocalNet.PercentToDbm(50) - (-75)) < 0.01, "50% → " + LocalNet.PercentToDbm(50));
+
+        // RSRP LTE: −۶۵ عالی (۱۰۰٪) و −۱۱۵ بد (۰٪)
+        Assert(LocalNet.DbmToPercentLte(-65) == 100, "rsrp -65 → " + LocalNet.DbmToPercentLte(-65));
+        Assert(LocalNet.DbmToPercentLte(-115) == 0, "rsrp -115 → " + LocalNet.DbmToPercentLte(-115));
+        int mid = LocalNet.DbmToPercentLte(-90);
+        Assert(mid is > 40 and < 60, "rsrp -90 → " + mid);
+        return Task.CompletedTask;
+    }
+
+    private static async Task LtePageParsing()
+    {
+        // شبیه‌ی صفحه‌ی مدیریت یک مودم TD-LTE (TP-Link/MIFI-like)
+        const string html = @"<html><body>
+            <div>Network Type: LTE</div>
+            <div>Signal Strength: 64%</div>
+            <div>RSRP: -92 dBm</div>
+            <div>Operator: Irancell</div>
+            <div>Connection Status: Connected</div></body></html>";
+        var sig = await LocalNet.TryReadLteModemAsync("192.168.8.1", 80, html, false);
+        Assert(sig.Kind == "Lte", "kind=" + sig.Kind);
+        Assert(sig.SignalPct == 64, "pct=" + sig.SignalPct);
+        Assert(Math.Abs(sig.RssiDbm - (-92)) < 0.5, "rssi=" + sig.RssiDbm);
+        Assert(sig.Ssid.Contains("Irancell") || sig.Note.Contains("Irancell"), "operator missing: " + sig.Ssid + " / " + sig.Note);
+
+        // صفحه‌ی لاگین (بدون داده) → سیگنال نامعلوم ولی بدون خطا
+        var login = await LocalNet.TryReadLteModemAsync("192.168.8.1", 80, "<html><form>Password</form></html>", true);
+        Assert(login.SignalPct < 0, "login page must not invent a signal");
+        Assert(login.Note.Length > 0, "should explain why");
+    }
+
+    private static async Task ModemPageHttp()
+    {
+        // صفحه‌ای که ۴۰۱ می‌دهد هنوز یعنی «مودم زنده است»
+        await using var server = new HttpServer("401");
+        var page = await LocalNet.ProbePageAsync("127.0.0.1", server.Port, 3000);
+        Assert(page.ok, "a 401 response still proves the modem is alive");
+        Assert(page.code == 401, "code=" + page.code);
+
+        // پورت بسته → ناموفق
+        var dead = await LocalNet.ProbePageAsync("127.0.0.1", 1, 800);
+        Assert(!dead.ok, "closed port must fail");
     }
 
     // ───────────── Geo parsers ─────────────
