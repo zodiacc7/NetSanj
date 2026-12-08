@@ -852,7 +852,9 @@ internal static class Program
         Assert(Math.Abs(sig.Rsrp - (-92)) < 0.5, "rsrp=" + sig.Rsrp);
         Assert(sig.Operator.Contains("Irancell"), "operator missing: " + sig.Operator);
         Assert(sig.NetworkType is "LTE" or "TD-LTE", "net=" + sig.NetworkType);
-        Assert(LocalNet.QualityOf(sig) == LocalNet.RadioQuality.Good, "quality=" + LocalNet.QualityOf(sig));
+        // −۹۲dBm در مرز «متوسط» است (RSRP معیار اصلی است، نه درصد)
+        Assert(LocalNet.QualityOf(sig) == LocalNet.RadioQuality.Fair, "quality=" + LocalNet.QualityOf(sig));
+        Assert(LocalNet.QualityLabel(sig) == "متوسط", "label=" + LocalNet.QualityLabel(sig));
 
         // ۲) API هواوی: کلید/مقدار تخت
         const string huawei = "<response><rsrp>-105dBm</rsrp><rsrq>-14.5dB</rsrq><sinr>-3dB</sinr>"
