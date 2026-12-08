@@ -112,6 +112,42 @@ public static class Lang
     public static string LocalSignalFair => T("ضعیف", "fair");
     public static string LocalSignalBad => T("خیلی ضعیف", "bad");
 
+    public static string SigLoginNeeded => T(
+        "مودم پاسخ می‌دهد ولی صفحه‌اش رمز دارد — برای دیدن RSRP/RSRQ/SINR، در تنظیمات نام کاربری و رمز مودم را وارد کنید.",
+        "The modem answers but its page is password-protected — enter the modem user/password in Settings to read RSRP/RSRQ/SINR.");
+    public static string SigNoData => T(
+        "داده‌ی سیگنال رادیویی پیدا نشد. اگر مودم صفحه‌ی وضعیت دارد، مسیر آن را در تنظیمات وارد کنید.",
+        "No radio-signal data found. If your modem has a status page, enter its path in Settings.");
+    public static string SigTrendCollecting => T(
+        "در حال جمع‌آوری داده… نمودار بعد از چند بررسی پر می‌شود.",
+        "Collecting data… the chart fills in after a few checks.");
+    public static string SigWifiOnly(int pct, string q) => T(
+        $"فقط سیگنال وای‌فای ({pct}٪، {q}) خوانده شد؛ داده‌ی LTE مودم در دسترس نیست.",
+        $"Only Wi-Fi signal is available ({pct}%, {q}); the modem's LTE data is not accessible.");
+    public static string SigVerdict(string quality, int pct, double? dbm, double sinr)
+    {
+        string level = T($"کیفیت سیگنال: {quality}", $"Signal quality: {quality}");
+        string extra = T($"{pct}٪", $"{pct}%");
+        if (dbm is double d && !double.IsNaN(d)) extra += $" · {d:0} dBm";
+        if (!double.IsNaN(sinr) && sinr > -100) extra += $" · SINR {sinr:0.#} dB";
+        return level + "  ·  " + extra;
+    }
+    public static string Quality(LocalNet.RadioQuality q) => q switch
+    {
+        LocalNet.RadioQuality.Excellent => T("عالی", "excellent"),
+        LocalNet.RadioQuality.Good => T("خوب", "good"),
+        LocalNet.RadioQuality.Fair => T("متوسط", "fair"),
+        LocalNet.RadioQuality.Poor => T("ضعیف", "poor"),
+        LocalNet.RadioQuality.Bad => T("بسیار ضعیف", "very poor"),
+        _ => T("نامشخص", "unknown")
+    };
+    public static string LblSignalDetail => T("کیفیت سیگنال مودم", "Modem signal quality");
+    public static string LblSignalTrend => T("روند ۳۰ دقیقه‌ی اخیر", "Last 30 minutes");
+    public static string LblModemUser => T("نام کاربری صفحه‌ی مودم (اختیاری)", "Modem login user (optional)");
+    public static string LblModemPass => T("رمز صفحه‌ی مودم", "Modem login password");
+    public static string LblSignalPath => T("مسیر API وضعیت سیگنال (اختیاری)", "Signal status API path (optional)");
+    public static string SigHistory => T("ثبت روند سیگنال", "Record signal trend");
+
     public static string CauseTitle => T("تشخیص: مشکل کجاست؟", "Diagnosis: where is the problem?");
     public static string Cause(FaultCause c) => c switch
     {

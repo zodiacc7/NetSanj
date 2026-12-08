@@ -72,8 +72,11 @@ internal static class Program
         await Test("Local: هر پنج سناریوی «خانه یا بیرون»", FaultClassification);
         await Test("Local: تشخیص سیگنال وای‌فای ضعیف به‌عنوان علت", WeakWifiDetection);
         await Test("Local: تبدیل درصد سیگنال ↔ dBm", SignalConversion);
-        await Test("Local: خواندن سیگنال/اپراتور از صفحه‌ی مودم LTE", LtePageParsing);
+        await Test("Local: خواندن سیگنال/اپراتور از مودم LTE (Huawei/ZTE/MIFI)", LteRadioParsing);
+        await Test("Local: جدول کیفیت سیگنال و تبدیل RSRP→درصد", SignalQualityMatrix);
+        await Test("Local: اطلاعات مودم (مدل/فرم‌ور/WAN/دستگاه‌ها)", ModemInfoParsing);
         await Test("Local: صفحه‌ی مودم با پاسخ 401 هم «زنده» حساب می‌شود", ModemPageHttp);
+        await Test("Local: خواندن کامل سیگنال از سرور مودم (ReadModemAsync)", ModemReadFromPage);
 
         Console.WriteLine("──────────────────────────────────────────────");
         TestKit.WriteReport(_report);
@@ -298,13 +301,14 @@ internal static class Program
                             "body" => Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\nEXTRA-BODY-BYTES"),
                             "close" => Encoding.ASCII.GetBytes("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"),
                             "json" => JsonResponse(),
+                            "lte" => LtePageResponse(),
                             "401" => Encoding.ASCII.GetBytes("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
                             _ => Encoding.ASCII.GetBytes("HTTP/1.1 204 No Content\r\nConnection: keep-alive\r\n\r\n"),
                         };
                         await s.WriteAsync(resp, _cts.Token);
                         await s.FlushAsync(_cts.Token);
 
-                        if (_mode is "close" or "body" or "json" or "401") return;   // هر اتصال یک پاسخ، سپس بسته می‌شود
+                        if (_mode is "close" or "body" or "json" or "401" or "lte") return;   // هر اتصال یک پاسخ، سپس بسته می‌شود
                     }
                 }
                 catch { /* لغو یا بستن اتصال */ }
@@ -314,6 +318,23 @@ internal static class Program
         public const string GeoJson =
             "{\"status\":\"success\",\"country\":\"Germany\",\"countryCode\":\"DE\",\"city\":\"Berlin\"," +
             "\"isp\":\"Test ISP\",\"org\":\"Test Org\",\"as\":\"AS64500\",\"proxy\":false,\"hosting\":true,\"query\":\"203.0.113.9\"}";
+
+        public const string LtePage =
+            "<html><body><div>Network Type: LTE</div><div>Signal Strength: 58%</div>" +
+            "<div>RSRP: -96 dBm</div><div>RSRQ: -11</div><div>SINR: 7</div>" +
+            "<div>Band: 42</div><div>Operator: Irancell</div>" +
+            "<div>Device Name: MF286R</div><div>Connected Devices: 4</div></body></html>";
+
+        private static byte[] LtePageResponse()
+        {
+            var body = Encoding.UTF8.GetBytes(LtePage);
+            var head = Encoding.ASCII.GetBytes(
+                $"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
+            var all = new byte[head.Length + body.Length];
+            head.CopyTo(all, 0);
+            body.CopyTo(all, head.Length);
+            return all;
+        }
 
         private static byte[] JsonResponse()
         {
@@ -817,25 +838,114 @@ internal static class Program
         return Task.CompletedTask;
     }
 
-    private static async Task LtePageParsing()
+    private static Task LteRadioParsing()
     {
-        // شبیه‌ی صفحه‌ی مدیریت یک مودم TD-LTE (TP-Link/MIFI-like)
+        // ۱) صفحه‌ی ساده‌ی یک مودم TD-LTE (MIFI-like)
         const string html = @"<html><body>
             <div>Network Type: LTE</div>
             <div>Signal Strength: 64%</div>
             <div>RSRP: -92 dBm</div>
-            <div>Operator: Irancell</div>
-            <div>Connection Status: Connected</div></body></html>";
-        var sig = await LocalNet.TryReadLteModemAsync("192.168.8.1", 80, html, false);
-        Assert(sig.Kind == "Lte", "kind=" + sig.Kind);
+            <div>Operator: Irancell</div></body></html>";
+        var sig = new LinkSignal { Enabled = true, Kind = "Lte" };
+        LocalNet.ParseRadioText(html, sig);
         Assert(sig.SignalPct == 64, "pct=" + sig.SignalPct);
-        Assert(Math.Abs(sig.RssiDbm - (-92)) < 0.5, "rssi=" + sig.RssiDbm);
-        Assert(sig.Ssid.Contains("Irancell") || sig.Note.Contains("Irancell"), "operator missing: " + sig.Ssid + " / " + sig.Note);
+        Assert(Math.Abs(sig.Rsrp - (-92)) < 0.5, "rsrp=" + sig.Rsrp);
+        Assert(sig.Operator.Contains("Irancell"), "operator missing: " + sig.Operator);
+        Assert(sig.NetworkType is "LTE" or "TD-LTE", "net=" + sig.NetworkType);
+        Assert(LocalNet.QualityOf(sig) == LocalNet.RadioQuality.Good, "quality=" + LocalNet.QualityOf(sig));
 
-        // صفحه‌ی لاگین (بدون داده) → سیگنال نامعلوم ولی بدون خطا
-        var login = await LocalNet.TryReadLteModemAsync("192.168.8.1", 80, "<html><form>Password</form></html>", true);
-        Assert(login.SignalPct < 0, "login page must not invent a signal");
-        Assert(login.Note.Length > 0, "should explain why");
+        // ۲) API هواوی: کلید/مقدار تخت
+        const string huawei = "<response><rsrp>-105dBm</rsrp><rsrq>-14.5dB</rsrq><sinr>-3dB</sinr>"
+                            + "<band>42</band><NetworkType>TD-LTE</NetworkType><operator>MCI</operator></response>";
+        var h = new LinkSignal { Enabled = true, Kind = "Lte" };
+        LocalNet.ParseRadioText(huawei, h);
+        Assert(Math.Abs(h.Rsrp - (-105)) < 0.5, "huawei rsrp=" + h.Rsrp);
+        Assert(Math.Abs(h.Rsrq - (-14.5)) < 0.2, "huawei rsrq=" + h.Rsrq);
+        Assert(Math.Abs(h.Sinr - (-3)) < 0.2, "huawei sinr=" + h.Sinr);
+        Assert(h.Band == 42, "band=" + h.Band);
+        Assert(LocalNet.BandLabel(42).Contains("3500"), "band label=" + LocalNet.BandLabel(42));
+        Assert(LocalNet.QualityOf(h) == LocalNet.RadioQuality.Poor, "quality=" + LocalNet.QualityOf(h));
+
+        // ۳) API زی‌تی‌ای: JSON با کلیدهای Z5g_
+        const string zte = "{\"Z5g_SINR\":\"18\",\"Z5g_RSRP\":\"-78\",\"Z5g_RSRQ\":\"-6\","
+                         + "\"network_type\":\"LTE\",\"network_provider\":\"Irancell\"}";
+        var z = new LinkSignal { Enabled = true, Kind = "Lte" };
+        LocalNet.ParseRadioText(zte, z);
+        Assert(Math.Abs(z.Rsrp - (-78)) < 0.5, "zte rsrp=" + z.Rsrp);
+        Assert(Math.Abs(z.Sinr - 18) < 0.5, "zte sinr=" + z.Sinr);
+        Assert(LocalNet.QualityOf(z) == LocalNet.RadioQuality.Excellent, "quality=" + LocalNet.QualityOf(z));
+        Assert(LocalNet.RsrpToPercent(-78) > 75, "pct=" + LocalNet.RsrpToPercent(-78));
+
+        // ۴) صفحه‌ی بی‌ربط → هیچ داده‌ای نباید از هوا بساخته شود
+        var junk = new LinkSignal { Enabled = true, Kind = "Lte" };
+        LocalNet.ParseRadioText("<html><body>Welcome to your router</body></html>", junk);
+        Assert(junk.SignalPct < 0 && double.IsNaN(junk.Rsrp), "must not invent signal");
+        Assert(LocalNet.QualityOf(junk) == LocalNet.RadioQuality.Unknown, "unknown quality expected");
+        Assert(!LocalNet.HasRadioData("<html>hello</html>"), "HasRadioData false positive");
+        Assert(LocalNet.HasRadioData(huawei) && LocalNet.HasRadioData(zte), "HasRadioData must catch both APIs");
+        return Task.CompletedTask;
+    }
+
+    private static Task SignalQualityMatrix()
+    {
+        LocalNet.RadioQuality Q(double rsrp) =>
+            LocalNet.QualityOf(new LinkSignal { Enabled = true, Kind = "Lte", Rsrp = rsrp });
+
+        Assert(Q(-70) == LocalNet.RadioQuality.Excellent, "−۷۰ باید عالی باشد");
+        Assert(Q(-85) == LocalNet.RadioQuality.Good, "−۸۵ باید خوب باشد");
+        Assert(Q(-95) == LocalNet.RadioQuality.Fair, "−۹۵ باید متوسط باشد");
+        Assert(Q(-105) == LocalNet.RadioQuality.Poor, "−۱۰۵ باید ضعیف باشد");
+        Assert(Q(-120) == LocalNet.RadioQuality.Bad, "−۱۲۰ باید بسیار ضعیف باشد");
+
+        // در نبود RSRP، درصد تصمیم می‌گیرد
+        Assert(LocalNet.QualityOf(new LinkSignal { SignalPct = 90 }) == LocalNet.RadioQuality.Excellent, "90% excellent");
+        Assert(LocalNet.QualityOf(new LinkSignal { SignalPct = 10 }) == LocalNet.RadioQuality.Bad, "10% bad");
+
+        // روند درصد: −۱۲۰ → ۰٪ و −۷۰ → ۱۰۰٪
+        Assert(LocalNet.RsrpToPercent(-120) == 0, "−۱۲۰ → " + LocalNet.RsrpToPercent(-120));
+        Assert(LocalNet.RsrpToPercent(-70) == 100, "−۷۰ → " + LocalNet.RsrpToPercent(-70));
+        int mid = LocalNet.RsrpToPercent(-95);
+        Assert(mid is > 45 and < 55, "−۹۵ → " + mid);
+        return Task.CompletedTask;
+    }
+
+    private static Task ModemInfoParsing()
+    {
+        const string page = @"<html><body>
+            <td>Device Name</td><td>MF286R</td>
+            <td>Firmware Version</td><td>V1.0.0B05</td>
+            <td>Uptime</td><td>2d 03:14</td>
+            <td>WAN IP</td><td>10.44.12.7</td>
+            <td>Connected Devices</td><td>6</td>
+            <td>RSRP</td><td>-88</td></body></html>";
+        var stats = new ModemStats();
+        LocalNet.ParseModemInfoText(page, stats);
+        Assert(stats.Model.Contains("MF286R"), "model=" + stats.Model);
+        Assert(stats.Firmware.Contains("V1.0.0"), "fw=" + stats.Firmware);
+        Assert(stats.WanIp == "10.44.12.7", "wan=" + stats.WanIp);
+        Assert(stats.ConnectedDevices == 6, "devices=" + stats.ConnectedDevices);
+        Assert(stats.Uptime.Length > 0, "uptime missing");
+        return Task.CompletedTask;
+    }
+
+    private static async Task ModemReadFromPage()
+    {
+        // یک «مودم» واقعی روی loopback: ReadModemAsync باید کل زنجیره را رد کند و سیگنال بدهد
+        await using var server = new HttpServer("lte");
+        var (sig, stats) = await LocalNet.ReadModemAsync("127.0.0.1", server.Port, "", "", null, 4000);
+        Assert(sig.Kind == "Lte", "kind=" + sig.Kind);
+        Assert(sig.SignalPct == 58, "pct=" + sig.SignalPct);
+        Assert(Math.Abs(sig.Rsrp - (-96)) < 0.5, "rsrp=" + sig.Rsrp);
+        Assert(Math.Abs(sig.Sinr - 7) < 0.5, "sinr=" + sig.Sinr);
+        Assert(sig.Band == 42, "band=" + sig.Band);
+        Assert(sig.Operator.Contains("Irancell"), "op=" + sig.Operator);
+        Assert(LocalNet.QualityOf(sig) == LocalNet.RadioQuality.Fair, "quality=" + LocalNet.QualityOf(sig));
+        Assert(stats.Readable, "stats must be readable");
+
+        // پورت بسته: نباید استثنا بدهد، فقط «داده نیست»
+        var (dead, deadStats) = await LocalNet.ReadModemAsync("127.0.0.1", 1, "", "", null, 900);
+        Assert(dead.SignalPct < 0, "closed port must not invent a signal");
+        Assert(!deadStats.Readable, "closed port not readable");
     }
 
     private static async Task ModemPageHttp()

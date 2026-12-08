@@ -165,6 +165,12 @@ public partial class MainWindow : Window
         LblIsp.Text = Lang.LblIsp;
         LblLocalHint.Text = Lang.CauseTitle;
         LocalHintText.Text = Lang.LocalIntro;
+        LblSignalDetail.Text = Lang.LblSignalDetail;
+        LblSignalTrend.Text = Lang.LblSignalTrend;
+        LblModemUser.Text = Lang.LblModemUser;
+        LblModemPass.Text = Lang.LblModemPass;
+        LblSignalPath.Text = Lang.LblSignalPath;
+        SignalHistoryCheck.Content = Lang.SigHistory;
         if (_last != null) RenderLocal(_last);
 
         // فیلترشکن
@@ -272,6 +278,10 @@ public partial class MainWindow : Window
         ModemPortBox.Text = _settings.GatewayHttpPort.ToString();
         GatewayPingCheck.IsChecked = _settings.GatewayPingEnabled;
         GatewayHttpCheck.IsChecked = _settings.GatewayHttpEnabled;
+        SignalHistoryCheck.IsChecked = _settings.SignalHistoryEnabled;
+        ModemUserBox.Text = _settings.ModemLoginUser;
+        ModemPassBox.Text = _settings.ModemLoginPass;
+        SignalPathBox.Text = _settings.ModemSignalPath;
 
         SoundCheck.IsChecked = _settings.SoundEnabled;
         NotifyCheck.IsChecked = _settings.NotifyEnabled;
@@ -311,6 +321,10 @@ public partial class MainWindow : Window
         _settings.GatewayHttpPort = int.TryParse(ModemPortBox.Text.Trim(), out int gp) && gp > 0 ? gp : 80;
         _settings.GatewayPingEnabled = GatewayPingCheck.IsChecked == true;
         _settings.GatewayHttpEnabled = GatewayHttpCheck.IsChecked == true;
+        _settings.SignalHistoryEnabled = SignalHistoryCheck.IsChecked == true;
+        _settings.ModemLoginUser = ModemUserBox.Text.Trim();
+        _settings.ModemLoginPass = ModemPassBox.Text;
+        _settings.ModemSignalPath = SignalPathBox.Text.Trim();
 
         _settings.SoundEnabled = SoundCheck.IsChecked == true;
         _settings.NotifyEnabled = NotifyCheck.IsChecked == true;
@@ -728,6 +742,169 @@ public partial class MainWindow : Window
         };
         CauseBox.BorderBrush = new SolidColorBrush(Color.FromArgb(0x60, causeColor.R, causeColor.G, causeColor.B));
         CauseText.Foreground = new SolidColorBrush(causeColor);
+
+        RenderSignalCard(s);
+    }
+
+    /// <summary>کارت «کیفیت سیگنال»: نوارها، RSRP/RSRQ/SINR، باند، تشخیص کیفیت و نمودار روند</summary>
+    private void RenderSignalCard(Snapshot s)
+    {
+        var lte = s.LteSignal ?? (s.Signal is { Kind: "Lte" } ? s.Signal : null);
+        var wifi = s.WifiSignal ?? (s.Signal is { Kind: "WiFi" } ? s.Signal : null);
+        bool hasLte = lte != null && (lte.SignalPct >= 0 || !double.IsNaN(lte.Rsrp));
+
+        // ── نوارهای LTE ──
+        int lteBars = 0;
+        if (hasLte)
+        {
+            lteBars = lte!.Bars >= 0 ? lte.Bars
+                : lte.SignalPct >= 0 ? Math.Clamp((int)Math.Round(lte.SignalPct / 20.0), 0, 5)
+                : 0;
+            if (lteBars == 0 && lte.SignalPct > 0) lteBars = 1;
+        }
+        FillBars(new[] { LteBar1, LteBar2, LteBar3, LteBar4, LteBar5 }, lteBars, QualityColor(LocalNet.QualityOf(lte ?? new LinkSignal())));
+
+        // ── نوارهای Wi-Fi ──
+        int wifiBars = wifi is { SignalPct: >= 0 } ? Math.Clamp((int)Math.Round(wifi.SignalPct / 20.0), 0, 5) : 0;
+        if (wifiBars == 0 && wifi is { SignalPct: > 0 }) wifiBars = 1;
+        FillBars(new[] { WifiBar1, WifiBar2, WifiBar3, WifiBar4, WifiBar5 }, wifiBars,
+                 QualityColor(wifi is { SignalPct: >= 0 } ? LocalNet.QualityOf(wifi) : LocalNet.RadioQuality.Unknown));
+
+        // ── معیارهای LTE ──
+        RsrpText.Text = FmtDbm(lte?.Rsrp);
+        RsrqText.Text = FmtDb(lte?.Rsrq);
+        SinrText.Text = lte != null && !double.IsNaN(lte.Sinr) ? $"{lte.Sinr:0.#} dB" : EM_DASH;
+        string band = lte != null && lte.Band > 0 ? LocalNet.BandLabel(lte.Band) : "";
+        string net = lte?.NetworkType ?? "";
+        BandText.Text = band.Length > 0 && net.Length > 0 ? $"{band} · {net}"
+            : band.Length > 0 ? band
+            : net.Length > 0 ? net
+            : EM_DASH;
+
+        // ── منبع داده ──
+        SignalSourceText.Text = lte?.Source.Length > 0 ? lte.Source
+            : s.Modem is { LoginRequired: true } ? "login required"
+            : wifi != null ? "netsh" : "";
+
+        // ── حکم کیفیت ──
+        double sinr = lte?.Sinr ?? double.NaN;
+        if (hasLte)
+        {
+            var q = LocalNet.QualityOf(lte!);
+            SignalQualityText.Text = Lang.SigVerdict(Lang.Quality(q), lte!.SignalPct, lte.Rsrp, sinr)
+                + (lte.Operator.Length > 0 ? "  ·  " + lte.Operator : "");
+            SignalQualityText.Foreground = new SolidColorBrush(QualityColor(q));
+        }
+        else if (s.Modem is { LoginRequired: true })
+        {
+            SignalQualityText.Text = Lang.SigLoginNeeded;
+            SignalQualityText.Foreground = new SolidColorBrush(Color.FromRgb(0xF5, 0xB9, 0x4A));
+        }
+        else if (wifi is { SignalPct: >= 0 })
+        {
+            string label = SignalQuality(wifi.SignalPct);
+            SignalQualityText.Text = Lang.SigWifiOnly(wifi.SignalPct, label);
+            SignalQualityText.Foreground = new SolidColorBrush(QualityColor(LocalNet.QualityOf(wifi)));
+        }
+        else
+        {
+            SignalQualityText.Text = Lang.SigNoData;
+            SignalQualityText.Foreground = new SolidColorBrush(Color.FromRgb(0x93, 0xA0, 0xB4));
+        }
+
+        // ── اطلاعات مودم ──
+        var parts = new List<string>();
+        if (!string.IsNullOrEmpty(s.Modem?.Model)) parts.Add("مدل: " + s.Modem!.Model);
+        if (!string.IsNullOrEmpty(s.Modem?.Firmware)) parts.Add("فرم‌ور: " + s.Modem!.Firmware);
+        if (!string.IsNullOrEmpty(s.Modem?.Uptime)) parts.Add("روشن: " + s.Modem!.Uptime);
+        if (!string.IsNullOrEmpty(s.Modem?.WanIp)) parts.Add("WAN: " + s.Modem!.WanIp);
+        if (s.Modem?.ConnectedDevices is int dc && dc >= 0) parts.Add($"دستگاه: {dc}");
+        if (hasLte && lte!.SignalPct >= 0) parts.Add($"قدرت: {lte.SignalPct}%");
+        ModemInfoText.Text = string.Join("  ·  ", parts);
+
+        DrawSignalTrend(s.SignalHistory);
+    }
+
+    private static void FillBars(Border[] bars, int on, Color color)
+    {
+        for (int i = 0; i < bars.Length; i++)
+            bars[i].Background = new SolidColorBrush(i < on ? color : Color.FromRgb(0x23, 0x2C, 0x39));
+    }
+
+    private static Color QualityColor(LocalNet.RadioQuality q) => q switch
+    {
+        LocalNet.RadioQuality.Excellent => Color.FromRgb(0x35, 0xD0, 0x7F),
+        LocalNet.RadioQuality.Good => Color.FromRgb(0x8F, 0xD0, 0x35),
+        LocalNet.RadioQuality.Fair => Color.FromRgb(0xF5, 0xB9, 0x4A),
+        LocalNet.RadioQuality.Poor => Color.FromRgb(0xFF, 0x8A, 0x3D),
+        LocalNet.RadioQuality.Bad => Color.FromRgb(0xFF, 0x5E, 0x5E),
+        _ => Color.FromRgb(0x93, 0xA0, 0xB4)
+    };
+
+    private static Color PctColor(int pct) => QualityColor(LocalNet.QualityOf(new LinkSignal { SignalPct = pct }));
+
+    private static string FmtDbm(double? v) => v is double d && !double.IsNaN(d) && d < 0 ? $"{d:0} dBm" : EM_DASH;
+    private static string FmtDb(double? v) => v is double d && !double.IsNaN(d) && d < 0 ? $"{d:0.#} dB" : EM_DASH;
+
+    /// <summary>نمودار ساده‌ی خطی از تاریخچه‌ی سیگنال (بدون کتابخانه)</summary>
+    private void DrawSignalTrend(IReadOnlyList<SignalSample> pts)
+    {
+        var canvas = SignalTrendCanvas;
+        canvas.Children.Clear();
+        double w = canvas.ActualWidth, h = canvas.ActualHeight;
+        if (double.IsNaN(w) || w < 10) w = 520;
+        if (double.IsNaN(h) || h < 10) h = 46;
+
+        // خطوط راهنما ۲۰/۴۰/۶۰/۸۰
+        for (int i = 1; i < 5; i++)
+        {
+            double y = h - h * i / 5.0;
+            canvas.Children.Add(new Line
+            {
+                X1 = 0, X2 = w, Y1 = y, Y2 = y,
+                Stroke = new SolidColorBrush(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF)),
+                StrokeThickness = 1
+            });
+        }
+
+        if (pts.Count < 2)
+        {
+            var tb = new TextBlock
+            {
+                Text = Lang.SigTrendCollecting,
+                FontSize = 10.5,
+                Foreground = new SolidColorBrush(Color.FromRgb(0x93, 0xA0, 0xB4))
+            };
+            Canvas.SetLeft(tb, 4); Canvas.SetTop(tb, h / 2 - 8);
+            canvas.Children.Add(tb);
+            return;
+        }
+
+        var geo = new StreamGeometry();
+        using (var ctx = geo.Open())
+        {
+            for (int i = 0; i < pts.Count; i++)
+            {
+                double x = pts.Count == 1 ? 0 : w * i / (pts.Count - 1);
+                double y = h - Math.Clamp(pts[i].Pct, 0, 100) / 100.0 * h;
+                if (i == 0) ctx.BeginFigure(new Point(x, y), false, false);
+                else ctx.LineTo(new Point(x, y), true, false);
+            }
+        }
+        geo.Freeze();
+        canvas.Children.Add(new Path
+        {
+            Data = geo,
+            Stroke = new SolidColorBrush(PctColor(pts[^1].Pct)),
+            StrokeThickness = 1.8,
+            StrokeLineJoin = PenLineJoin.Round
+        });
+
+        // آخرین نقطه
+        double lx = w, ly = h - Math.Clamp(pts[^1].Pct, 0, 100) / 100.0 * h;
+        var dot = new Ellipse { Width = 6, Height = 6, Fill = new SolidColorBrush(PctColor(pts[^1].Pct)) };
+        Canvas.SetLeft(dot, lx - 3); Canvas.SetTop(dot, ly - 3);
+        canvas.Children.Add(dot);
     }
 
     private static Brush StatusDot(bool? ok) => new SolidColorBrush(ok switch
