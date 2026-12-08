@@ -841,6 +841,8 @@ public partial class MainWindow : Window
         _ => Color.FromRgb(0x93, 0xA0, 0xB4)
     };
 
+    private const string EM_DASH = "—";
+
     private static Color PctColor(int pct) => QualityColor(LocalNet.QualityOf(new LinkSignal { SignalPct = pct }));
 
     private static string FmtDbm(double? v) => v is double d && !double.IsNaN(d) && d < 0 ? $"{d:0} dBm" : EM_DASH;
@@ -892,7 +894,7 @@ public partial class MainWindow : Window
             }
         }
         geo.Freeze();
-        canvas.Children.Add(new Path
+        canvas.Children.Add(new System.Windows.Shapes.Path
         {
             Data = geo,
             Stroke = new SolidColorBrush(PctColor(pts[^1].Pct)),
