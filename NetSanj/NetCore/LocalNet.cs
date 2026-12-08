@@ -499,18 +499,26 @@ public static class LocalNet
     /// <summary>مدل/فریمور/آپ‌تایم/تعداد دستگاه‌ها/آی‌پی WAN را از صفحه‌ی مودم می‌خواند (اگر موجود باشد)</summary>
     public static void ParseModemInfoText(string body, ModemStats stats)
     {
-        string Grab(string pattern)
+        if (string.IsNullOrEmpty(body)) return;
+
+        // دو قالب رایج: «Label: value» و جدول HTML «<td>Label</td><td>value</td>»
+        string Grab(string labelPattern, string valuePattern)
         {
-            var m = Regex.Match(body, pattern, RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(300));
-            return m.Success ? CleanValue(m.Groups[1].Value) : "";
+            var direct = Regex.Match(body, $@"(?:{labelPattern})\s*[:=]\s*""?({valuePattern})",
+                RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(300));
+            if (direct.Success) return CleanValue(direct.Groups[1].Value);
+
+            var table = Regex.Match(body, $@"(?:{labelPattern})\s*<\s*/\s*(?:td|th|div|span|b|strong)\s*>\s*(?:<[^>]*>\s*){{0,3}}({valuePattern})",
+                RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(300));
+            return table.Success ? CleanValue(table.Groups[1].Value) : "";
         }
 
-        stats.Model = Grab(@"(?:device[ _]?name|model[ _]?name|product[ _]?name|""model"")\s*[:=]\s*""?([A-Za-z0-9 _\-\.]{2,40})");
-        stats.Firmware = Grab(@"(?:firmware|software[ _]?version|fw[ _]?version)\s*[:=]\s*""?([A-Za-z0-9 _\-\.]{2,40})");
-        stats.Uptime = Grab(@"(?:uptime|system[ _]?uptime|running[ _]?time)\s*[:=]\s*""?([0-9A-Za-z: ]{2,30})");
-        stats.WanIp = Grab(@"(?:wan[ _]?ip|ip_address|wan_ipaddr)\s*[:=]\s*""?((?:\d{1,3}\.){3}\d{1,3})");
-        stats.Dns = Grab(@"(?:dns[ _]?server|dns[ _]?1)\s*[:=]\s*""?((?:\d{1,3}\.){3}\d{1,3})");
-        string dev = Grab(@"(?:connected[ _]?devices|clients[ _]?count|num[ _]?of[ _]?clients|wlan[ _]?num)\s*[:=]\s*""?(\d{1,3})");
+        stats.Model = Grab(@"device[ _]?name|model[ _]?name|product[ _]?name|model", @"[A-Za-z0-9 _.\-]{2,40}");
+        stats.Firmware = Grab(@"firmware(?:[ _]?version)?|software[ _]?version|fw[ _]?version", @"[A-Za-z0-9 _.\-]{2,40}");
+        stats.Uptime = Grab(@"uptime|system[ _]?uptime|running[ _]?time", @"[0-9A-Za-z:. ]{2,30}");
+        stats.WanIp = Grab(@"wan[ _]?ip(?:addr(?:ess)?)?|ip_address", @"(?:\d{1,3}\.){3}\d{1,3}");
+        stats.Dns = Grab(@"dns[ _]?server(?:[ _]?1)?", @"(?:\d{1,3}\.){3}\d{1,3}");
+        string dev = Grab(@"connected[ _]?devices|clients[ _]?count|num[ _]?of[ _]?clients|wlan[ _]?num|device[ _]?count", @"\d{1,3}");
         if (int.TryParse(dev, out int n) && n >= 0) stats.ConnectedDevices = n;
     }
 
