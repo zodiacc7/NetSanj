@@ -313,7 +313,7 @@ public static class Lang
     public static string ResetSettingsBody => T("همه تنظیمات به مقادیر پیش‌فرض برمی‌گردد. تاریخچه پاک نمی‌شود.", "All settings return to defaults. History is kept.");
     public static string ResetDone => T("تنظیمات به پیش‌فرض برگشت", "Settings were reset");
     public static string DataPathLbl => T("محل ذخیره تنظیمات و تاریخچه", "Settings and history are stored in");
-    public static string AppVersion => "1.2.0";
+    public static string AppVersion => "1.3.0";
 
     // ───────────── فوتر/عمومی ─────────────
     public static string LastCheck(DateTime t, int normal, int fast) => T(
