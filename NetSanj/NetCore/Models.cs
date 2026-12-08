@@ -33,6 +33,10 @@ public sealed class AppSettings
     public bool GatewayPingEnabled { get; set; } = true;   // ICMP به مودم (اگر ویندوز اجازه دهد)
     public bool GatewayHttpEnabled { get; set; } = true;   // درخواست HTTP به صفحه‌ی مودم
     public int GatewayHttpPort { get; set; } = 80;
+    public string ModemLoginUser { get; set; } = "";     // اختیاری: برای خواندن صفحه‌ی مدیریت مودم
+    public string ModemLoginPass { get; set; } = "";
+    public string ModemSignalPath { get; set; } = "";    // اختیاری: مسیر JSON وضعیت (اگر مودم API دارد)
+    public bool SignalHistoryEnabled { get; set; } = true;
 
     public string[] DomesticSites { get; set; } =
     {
@@ -189,6 +193,10 @@ public sealed class Snapshot
     // ── شبکه محلی و لینک ──
     public LocalNetResult? Local { get; set; }
     public LinkSignal? Signal { get; set; }
+    public LinkSignal? WifiSignal { get; set; }     // سیگنال وای‌فای (مستقل از LTE)
+    public LinkSignal? LteSignal { get; set; }      // سیگنال LTE (از مودم، اگر خوانده شود)
+    public ModemStats? Modem { get; set; }
+    public List<SignalSample> SignalHistory { get; set; } = new();
     public FaultCause Cause { get; set; } = FaultCause.Unknown;
 
     // ── قطع‌شدن بررسی (کاربر Stop کرد) — برای اینکه آلارم الکی ساخته نشود ──
@@ -231,12 +239,45 @@ public sealed class LocalNetResult
 public sealed class LinkSignal
 {
     public bool Enabled { get; set; }
-    public string Kind { get; set; } = "";             // WiFi | Lte | None
+    public string Kind { get; set; } = "";             // WiFi | Lte | Ethernet | None
     public string Ssid { get; set; } = "";
     public int SignalPct { get; set; } = -1;           // 0..100
-    public double RssiDbm { get; set; } = double.NaN;  // مثلاً -58
+    public double RssiDbm { get; set; } = double.NaN;  // −۳۰..−۹۰ (وای‌فای) یا RSRP (LTE)
     public int LinkMbps { get; set; } = -1;            // سرعت لینک رادیویی
     public string Note { get; set; } = "";             // منبع یا دلیل نبودِ داده
+
+    // ── جزئیات LTE (اگر از مودم خوانده شود) ──
+    public double Rsrp { get; set; } = double.NaN;     // −۸۰ خوب، −۱۱۰ بد
+    public double Rsrq { get; set; } = double.NaN;     // −۵ خوب، −۲۰ بد (کیفیت)
+    public double Sinr { get; set; } = double.NaN;     // >۱۰ خوب، <۰ بد (نویز)
+    public int Band { get; set; } = -1;                // مثلاً ۴۲ برای TD-LTE 3.5GHz
+    public string NetworkType { get; set; } = "";      // LTE / 4G / 5G
+    public string Operator { get; set; } = "";
+    public int Bars { get; set; } = -1;                // ۰..۵ نوار سیگنال مودم
+    public string Source { get; set; } = "";           // منبع خوانده‌شده
+}
+
+/// <summary>وضعیت لحظه‌ای خودِ مودم (اگر صفحه‌اش خوانده شود)</summary>
+public sealed class ModemStats
+{
+    public bool Readable { get; set; }              // صفحه پاسخ داد و قابل خواندن بود
+    public bool LoginRequired { get; set; }         // پاسخ داد ولی رمز می‌خواهد
+    public string Model { get; set; } = "";
+    public string Firmware { get; set; } = "";
+    public string Uptime { get; set; } = "";
+    public int ConnectedDevices { get; set; } = -1;
+    public string Uplink { get; set; } = "";        // LTE / 4G / 5G / Cable
+    public string WanIp { get; set; } = "";
+    public string Dns { get; set; } = "";
+    public string Note { get; set; } = "";
+}
+
+/// <summary>یک نمونه در تاریخچه‌ی سیگنال — برای دیدن روند و افت‌وخیز</summary>
+public sealed class SignalSample
+{
+    public DateTime Time { get; set; }
+    public int Pct { get; set; } = -1;
+    public double Dbm { get; set; } = double.NaN;
 }
 
 /// <summary>تشخیص علت با مقایسه‌ی سه لایه: وای‌فای/مودم → اپراتور/اینترنت</summary>

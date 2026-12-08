@@ -94,7 +94,8 @@ public sealed class NetMonitor
         Vpn = p.Vpn, VpnCase = p.VpnCase, VpnCountry = p.VpnCountry, VpnIsp = p.VpnIsp, VpnIp = p.VpnIp,
         VpnProxyType = p.VpnProxyType, VpnProxyHost = p.VpnProxyHost, VpnProxyPort = p.VpnProxyPort,
         VpnPingMs = p.VpnPingMs, VpnProxyAuth = p.VpnProxyAuth,
-        Local = p.Local, Signal = p.Signal, Cause = p.Cause,
+        Local = p.Local, Signal = p.Signal, WifiSignal = p.WifiSignal, LteSignal = p.LteSignal,
+        Modem = p.Modem, SignalHistory = p.SignalHistory, Cause = p.Cause,
     };
 
     private async Task<Snapshot> CheckOnceCoreAsync(CancellationToken ct, bool fetchGeo)
@@ -179,6 +180,10 @@ public sealed class NetMonitor
                 var (local, signal) = await localTask;
                 snap.Local = local;
                 if (signal != null) snap.Signal = signal;
+                snap.WifiSignal = _lastWifi;
+                snap.LteSignal = _lastLte;
+                snap.Modem = _lastModemStats;
+                snap.SignalHistory = _signalHistory.ToList();
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch { }
@@ -226,6 +231,7 @@ public sealed class NetMonitor
     // ───────────── لایه‌ی محلی: مودم و لینک رادیویی ─────────────
 
     private DateTime _lastLocalProbe = DateTime.MinValue;
+    private LinkSignal? _lastWifi;
     private LocalNetResult? _lastLocal;
     private LinkSignal? _lastSignal;
 
@@ -235,11 +241,15 @@ public sealed class NetMonitor
     /// اما وقتی اینترنت بیرون قطع است، هر بررسی (هر ۵ ثانیه) دوباره تست می‌شود
     /// تا لحظه‌ی برگشتن مودم دقیق مشخص شود.
     /// </summary>
+    private ModemStats? _lastModemStats;
+    private readonly List<SignalSample> _signalHistory = new();
+
     private async Task<(LocalNetResult?, LinkSignal?)> CheckLocalAsync(CancellationToken ct)
     {
         bool down = Last?.Level >= 2;
         var age = DateTime.Now - _lastLocalProbe;
-        bool due = down ? age.TotalSeconds > 2 : age.TotalSeconds > 30;
+        // در وضعیت قطعی هر بررسی (۵ ثانیه) و در سلامت هر ۱۵ ثانیه — تا روند سیگنال زنده بماند
+        bool due = down ? age.TotalSeconds > 2 : age.TotalSeconds > 15;
 
         if (!due && _lastLocal != null)
             return (_lastLocal, _lastSignal);
@@ -271,55 +281,63 @@ public sealed class NetMonitor
                 r.Error = ping.err;
             }
 
-            // ۲) HTTP به صفحه‌ی مودم (اگر ICMP مسدود باشد یا برای تأیید)
-            bool needHttp = Settings.GatewayHttpEnabled && (!r.GatewayReachable || r.GatewayMs < 0);
-            if (Settings.GatewayHttpEnabled && (needHttp || ad.GatewayIp.Length > 0))
+            // ۲) صفحه‌ی مودم: زنده بودن + خواندن وضعیت رادیویی (LTE)
+            if (Settings.GatewayHttpEnabled && (ad.GatewayIp.Length > 0 || ad.LocalIp.Length > 0))
             {
-                string? bestBody = null;
-                bool anyOk = false;
-                double bestMs = -1;
-                int bestCode = 0;
                 foreach (var cand in LocalNet.ModemCandidates(ad.GatewayIp, ad.LocalIp).Take(2))
                 {
-                    var page = await LocalNet.ProbePageAsync(cand, Settings.GatewayHttpPort,
-                        Math.Min(1800, Settings.TimeoutMs), ct, Settings.ModemProbeUrl.Length > 0 ? Settings.ModemProbeUrl : null);
-                    if (page.ok)
+                    var info = await LocalNet.ReadModemAsync(cand, Settings.GatewayHttpPort,
+                        Settings.ModemLoginUser, Settings.ModemLoginPass,
+                        string.IsNullOrWhiteSpace(Settings.ModemSignalPath) ? null : Settings.ModemSignalPath,
+                        Math.Min(2200, Settings.TimeoutMs), ct);
+
+                    bool answered = info.signal.SignalPct >= 0 || info.stats.Readable || info.stats.LoginRequired ||
+                                    LocalNet.HasRadioData(info.signal.Note);
+                    // اگر هیچ پاسخی نبود، این کاندید را رد کن
+                    if (!answered && !info.stats.Readable)
                     {
-                        anyOk = true;
-                        if (bestMs < 0 || page.ms < bestMs) { bestMs = page.ms; bestCode = page.code; bestBody = page.text; }
+                        // یک درخواست سبک برای «زنده بودن» (ممکن است فقط صفحه لاگین بدهد)
+                        var probe = await LocalNet.ProbePageAsync(cand, Settings.GatewayHttpPort,
+                            Math.Min(1800, Settings.TimeoutMs), ct);
+                        if (!probe.ok) continue;
+                        r.ModemPageReachable = true;
                         r.ModemIp = cand;
-                        if (r.GatewayIp.Length == 0) { r.GatewayIp = cand; }
-                        break;   // اولین پاسخ کافی است
+                        r.ModemMs = probe.ms;
+                        if (probe.code is 401 or 403)
+                        {
+                            _lastModemStats = new ModemStats { LoginRequired = true, Note = "مودم پاسخ می‌دهد؛ صفحه رمز دارد" };
+                            _lastSignal = new LinkSignal { Enabled = true, Kind = "Lte", Note = "مودم زنده است ولی صفحه‌اش رمز دارد — برای دیدن سیگنال، در تنظیمات نام کاربری/رمز مودم را وارد کنید" };
+                        }
+                        break;
                     }
+
+                    r.ModemPageReachable = true;
+                    r.ModemIp = cand;
+                    if (r.GatewayIp.Length == 0) r.GatewayIp = cand;
+                    r.ModemMs = r.ModemMs > 0 ? r.ModemMs : 1;
+                    _lastModemStats = info.stats;
+                    if (info.signal.SignalPct >= 0 || !double.IsNaN(info.signal.Rsrp) || info.signal.Note.Length > 0)
+                        _lastLte = info.signal;
+                    break;
                 }
-                r.ModemPageReachable = anyOk;
-                if (anyOk)
-                {
-                    if (!r.GatewayReachable) { r.GatewayReachable = true; r.GatewayMs = bestMs; }
-                    r.ModemMs = bestMs;
-                    // ۳) اگر صفحه‌ی مودم، اطلاعات LTE دارد بخوانیم
-                    var lte = await LocalNet.TryReadLteModemAsync(r.ModemIp, Settings.GatewayHttpPort, bestBody ?? "", bestCode is 401 or 403, ct);
-                    if (lte.SignalPct >= 0 || lte.RssiDbm is not double.NaN || lte.Note.Length > 0)
-                        _lastSignal = lte;
-                }
-                else if (r.GatewayReachable)
-                {
+                if (!r.ModemPageReachable && r.GatewayReachable)
                     r.ModemPageNote = "مودم به پینگ جواب می‌دهد ولی صفحه‌ی وب ندارد";
-                }
             }
 
             r.ModemReachable = r.GatewayReachable || r.ModemPageReachable;
 
-            // ۴) سیگنال وای‌فای (فقط وقتی روی وای‌فای هستیم)
+            // ۳) سیگنال وای‌فای (بین لپ‌تاپ و مودم) — مستقل از LTE
             if (ad.IsWireless)
             {
                 var wifi = await LocalNet.GetWifiSignalAsync(ct);
-                wifi.LinkMbps = (int)Math.Min(int.MaxValue, ad.LinkSpeedBps / 1_000_000);
+                wifi.LinkMbps = wifi.LinkMbps > 0 ? wifi.LinkMbps : (int)Math.Min(int.MaxValue, ad.LinkSpeedBps / 1_000_000);
+                _lastWifi = wifi;
                 _lastSignal = wifi;
             }
-            else if (_lastSignal == null || _lastSignal.Kind == "WiFi")
+            else
             {
-                _lastSignal = new LinkSignal { Enabled = true, Kind = ad.Type, Note = "اتصال کابلی — سیگنال رادیویی لازم نیست" };
+                _lastWifi = new LinkSignal { Enabled = true, Kind = ad.Type, Note = "اتصال کابلی — سیگنال رادیویی لازم نیست" };
+                _lastSignal = _lastWifi;
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -327,7 +345,28 @@ public sealed class NetMonitor
 
         _lastLocal = r;
         _lastLocalProbe = DateTime.Now;
+
+        // ثبت در تاریخچه‌ی سیگنال (برای نمودار) — فقط وقتی داده داریم
+        if (Settings.SignalHistoryEnabled && _lastSignal != null && _lastSignal.SignalPct >= 0)
+        {
+            _signalHistory.Add(new SignalSample
+            {
+                Time = DateTime.Now,
+                Pct = _lastSignal.SignalPct,
+                Dbm = !double.IsNaN(_lastSignal.Rsrp) ? _lastSignal.Rsrp : _lastSignal.RssiDbm,
+            });
+            while (_signalHistory.Count > 240) _signalHistory.RemoveAt(0);   // ~۱ ساعت با بازه‌ی ۱۵ ثانیه
+        }
+
         return (r, _lastSignal);
+    }
+
+    private LinkSignal? _lastLte;
+
+    /// <summary>تاریخچه‌ی اخیر سیگنال برای نمودار رابط</summary>
+    public IReadOnlyList<SignalSample> SignalHistory
+    {
+        get { lock (_signalHistory) return _signalHistory.ToArray(); }
     }
 
     // ───────────── ارزیابی وضعیت ─────────────
