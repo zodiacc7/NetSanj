@@ -122,6 +122,7 @@ public partial class MainWindow : Window
 
         // تب‌ها
         TabIntlItem.Header = Lang.TabIntl;
+        TabLocalItem.Header = Lang.TabLocal;
         TabDomesticItem.Header = Lang.TabDomestic;
         TabVpnItem.Header = Lang.TabVpn;
         TabAlarmItem.Header = Lang.TabAlarm;
@@ -155,6 +156,16 @@ public partial class MainWindow : Window
         LblDomCount.Text = Lang.SitesAnswered;
         LblDomAvg.Text = Lang.AvgPing;
         DomHint.Text = Lang.DomesticIntro;
+
+        // مودم و خانه
+        LocalIntroText.Text = Lang.LocalIntro;
+        LblCause.Text = Lang.CauseTitle;
+        LblGateway.Text = Lang.LblGateway;
+        LblSignal.Text = Lang.LblSignal;
+        LblIsp.Text = Lang.LblIsp;
+        LblLocalHint.Text = Lang.CauseTitle;
+        LocalHintText.Text = Lang.LocalIntro;
+        if (_last != null) RenderLocal(_last);
 
         // فیلترشکن
         ProxyEnable.Content = Lang.ProxyEnableLbl;
@@ -198,6 +209,13 @@ public partial class MainWindow : Window
 
         // تنظیمات
         LblStartupSection.Text = Lang.StartWithWin;
+        LblLocalSection.Text = Lang.LocalSettingsTitle;
+        LocalCheck.Content = Lang.LocalEnabledLbl;
+        LblGatewayOverride.Text = Lang.GatewayOverrideLbl;
+        LblModemPort.Text = Lang.GatewayHttpPortLbl;
+        GatewayHint.Text = Lang.GatewayOverrideHint;
+        GatewayPingCheck.Content = Lang.GatewayPingLbl;
+        GatewayHttpCheck.Content = Lang.GatewayHttpLbl;
         StartupCheck.Content = Lang.StartupLbl;
         TrayCheck.Content = Lang.TrayLbl;
         LblDomesticSection.Text = Lang.DomesticSitesLbl;
@@ -249,6 +267,12 @@ public partial class MainWindow : Window
         _proxyType = _settings.ProxyType == "HTTP" ? "HTTP" : "SOCKS5";
         StyleProxyType();
 
+        LocalCheck.IsChecked = _settings.LocalEnabled;
+        GatewayBox.Text = _settings.GatewayOverride;
+        ModemPortBox.Text = _settings.GatewayHttpPort.ToString();
+        GatewayPingCheck.IsChecked = _settings.GatewayPingEnabled;
+        GatewayHttpCheck.IsChecked = _settings.GatewayHttpEnabled;
+
         SoundCheck.IsChecked = _settings.SoundEnabled;
         NotifyCheck.IsChecked = _settings.NotifyEnabled;
         TrayCheck.IsChecked = _settings.MinimizeToTray;
@@ -282,6 +306,12 @@ public partial class MainWindow : Window
         _settings.ProxyType = _proxyType;
         _settings.ProxyUser = ProxyUserBox.Text.Trim();
         _settings.ProxyPass = ProxyPassBox.Text;
+        _settings.LocalEnabled = LocalCheck.IsChecked == true;
+        _settings.GatewayOverride = GatewayBox.Text.Trim();
+        _settings.GatewayHttpPort = int.TryParse(ModemPortBox.Text.Trim(), out int gp) && gp > 0 ? gp : 80;
+        _settings.GatewayPingEnabled = GatewayPingCheck.IsChecked == true;
+        _settings.GatewayHttpEnabled = GatewayHttpCheck.IsChecked == true;
+
         _settings.SoundEnabled = SoundCheck.IsChecked == true;
         _settings.NotifyEnabled = NotifyCheck.IsChecked == true;
         _settings.MinimizeToTray = TrayCheck.IsChecked == true;
@@ -403,7 +433,11 @@ public partial class MainWindow : Window
             if (t.ToLevel == 3)
             {
                 if (_settings.SoundEnabled) SystemSounds.Hand.Play();
-                if (_settings.NotifyEnabled) TrayBalloon(Lang.EvBalloonDownTitle, Lang.NextCheckSoon);
+                if (_settings.NotifyEnabled)
+                    TrayBalloon(Lang.EvBalloonDownTitle,
+                        t.Snapshot != null && t.Snapshot.Cause != FaultCause.Unknown
+                            ? Lang.EvBalloonCause(t.Snapshot.Cause)
+                            : Lang.NextCheckSoon);
             }
             else if (t.ToLevel == 1)
             {
@@ -444,7 +478,9 @@ public partial class MainWindow : Window
         {
             Time = t.Time.ToString("HH:mm:ss"),
             Date = t.Time.ToString("yyyy-MM-dd"),
-            Event = Lang.EvText(t.Kind),
+            Event = Lang.EvText(t.Kind) +
+                    (t.Snapshot != null && t.ToLevel >= 2 && t.Snapshot.Cause != FaultCause.Unknown
+                        ? " · " + Lang.CauseShort(t.Snapshot.Cause) : ""),
             Duration = duration,
             IsBad = t.ToLevel == 3 || t.Kind is TransitionKind.VpnDown or TransitionKind.Down or TransitionKind.PartialDown,
             IsWarn = t.ToLevel == 2 && t.Kind is not TransitionKind.VpnDown,
@@ -576,6 +612,8 @@ public partial class MainWindow : Window
         DomHint.Text = s.Domestic.Ok ? Lang.DomesticHintOk : Lang.DomesticHintFail;
         if (s.DomesticWarn > 0) DomHint.Text += " · " + Lang.SlowSites(s.DomesticWarn);
 
+        RenderLocal(s);
+
         // فیلترشکن
         DirectIpText.Text = s.DirectGeo == null ? "—" : $"{s.DirectGeo.Ip}  ({s.DirectGeo.Country})";
         if (s.DirectGeo != null && s.GeoAgeSec > 120)
@@ -595,6 +633,117 @@ public partial class MainWindow : Window
 
         UpdateTray();
     }
+
+    /// <summary>سه لایه‌ی «مودم → سیگنال → بیرون» را با رنگ و متن وضعیت پر می‌کند</summary>
+    private void RenderLocal(Snapshot s)
+    {
+        var local = s.Local;
+        var sig = s.Signal;
+
+        // ── لایه ۱: مودم ──
+        bool? modemOk = local == null || !local.Enabled ? null : local.ModemReachable;
+        GatewayIpText.Text = local == null || local.GatewayIp.Length == 0 ? Lang.LocalNone : local.GatewayIp;
+        GatewayStateText.Text = modemOk switch
+        {
+            true => Lang.LocalReachable,
+            false => Lang.LocalUnreachable,
+            _ => Lang.LocalUnknown
+        };
+        GatewayDot.Fill = StatusDot(modemOk);
+        GatewayPingText.Text = local != null && local.GatewayMs >= 0
+            ? $"{local.GatewayMs:0} ms" + (local.GatewayLossPct > 0 ? $"  ·  {local.GatewayLossPct}%" : "")
+            : Lang.LocalNone;
+        ModemPageText.Text = local switch
+        {
+            null => "",
+            { ModemPageReachable: false, ModemReachable: true } => local.ModemPageNote.Length > 0 ? local.ModemPageNote : Lang.LocalModemNoPage,
+            { ModemPageReachable: false, ModemReachable: false } when local.GatewayIp.Length > 0 => local.Error.Length > 0 ? local.Error : Lang.LocalNoAdapter,
+            { Error: "گیت‌وی/آداپتور فعال پیدا نشد" } => Lang.LocalNoAdapter,
+            _ => local.InterfaceName
+        };
+        if (local != null && local.Error.Length > 0 && !local.ModemReachable && local.GatewayIp.Length > 0)
+            ModemPageText.Text = local.Error;
+
+        // ── لایه ۲: سیگنال ──
+        if (sig == null || !sig.Enabled)
+        {
+            SignalKindText.Text = Lang.LocalNone;
+            SignalDetailText.Text = "";
+            SignalBar.Width = 0;
+        }
+        else
+        {
+            SignalKindText.Text = sig.Kind == "WiFi" ? Lang.LocalWifiSignal(sig.SignalPct)
+                : sig.Kind == "Lte" ? Lang.LocalLte
+                : sig.Kind == "Ethernet" ? Lang.LocalCable
+                : (sig.Kind.Length > 0 ? sig.Kind : Lang.LocalNone);
+
+            if (sig.SignalPct >= 0)
+            {
+                SignalDetailText.Text = $"{sig.SignalPct}% · {SignalQuality(sig.SignalPct)}" +
+                    (!double.IsNaN(sig.RssiDbm) && sig.RssiDbm < 0 ? $" · {sig.RssiDbm:0} dBm" : "") +
+                    (sig.LinkMbps > 0 ? $" · {sig.LinkMbps} Mbps" : "") +
+                    (sig.Ssid.Length > 0 ? $" · {sig.Ssid}" : "");
+                SignalBar.Width = Math.Max(2, 170 * sig.SignalPct / 100.0);
+                SignalBar.Background = new SolidColorBrush(sig.SignalPct switch
+                {
+                    >= 65 => Color.FromRgb(0x35, 0xD0, 0x7F),
+                    >= 40 => Color.FromRgb(0xF5, 0xB9, 0x4A),
+                    _ => Color.FromRgb(0xFF, 0x5E, 0x5E)
+                });
+            }
+            else
+            {
+                SignalBar.Width = 0;
+                SignalDetailText.Text = sig.Note.Length > 0 ? sig.Note : Lang.LocalNone;
+            }
+        }
+
+        // ── لایه ۳: بیرون ──
+        bool? uplinkOk = s.Level switch { 0 => null, _ => s.Intl.Ok };
+        UplinkText.Text = s.DirectGeo != null && s.DirectGeo.Isp.Length > 0 ? s.DirectGeo.Isp
+            : s.DirectGeo != null && s.DirectGeo.Country.Length > 0 ? s.DirectGeo.Country
+            : Lang.LocalNone;
+        UplinkStateText.Text = uplinkOk switch
+        {
+            true => Lang.LocalReachable,
+            false => Lang.LocalUnreachable,
+            _ => Lang.LocalUnknown
+        };
+        UplinkDot.Fill = StatusDot(uplinkOk);
+        UplinkDetailText.Text = s.Level == 0 ? "" :
+            s.Intl.Ok
+                ? $"{(int)s.Intl.AvgMs} ms" + (s.DirectGeo != null ? $" · {s.DirectGeo.Country}" : "")
+                : s.Domestic.Ok ? Lang.Cause(FaultCause.Internet) : Lang.Cause(FaultCause.Operator);
+
+        // ── تشخیص ──
+        CauseText.Text = Lang.Cause(s.Cause);
+        var causeColor = s.Cause switch
+        {
+            FaultCause.AllGood => Color.FromRgb(0x35, 0xD0, 0x7F),
+            FaultCause.Wifi => Color.FromRgb(0xF5, 0xB9, 0x4A),
+            FaultCause.Modem or FaultCause.Operator => Color.FromRgb(0xFF, 0x5E, 0x5E),
+            FaultCause.Internet => Color.FromRgb(0xF5, 0xB9, 0x4A),
+            _ => Color.FromRgb(0x93, 0xA0, 0xB4)
+        };
+        CauseBox.BorderBrush = new SolidColorBrush(Color.FromArgb(0x60, causeColor.R, causeColor.G, causeColor.B));
+        CauseText.Foreground = new SolidColorBrush(causeColor);
+    }
+
+    private static Brush StatusDot(bool? ok) => new SolidColorBrush(ok switch
+    {
+        true => Color.FromRgb(0x35, 0xD0, 0x7F),
+        false => Color.FromRgb(0xFF, 0x5E, 0x5E),
+        _ => Color.FromRgb(0x3A, 0x46, 0x55)
+    });
+
+    private static string SignalQuality(int pct) => pct switch
+    {
+        >= 80 => Lang.LocalSignalExcellent,
+        >= 60 => Lang.LocalSignalGood,
+        >= 35 => Lang.LocalSignalFair,
+        _ => Lang.LocalSignalBad
+    };
 
     private string StatusTextOf(Snapshot s)
     {
