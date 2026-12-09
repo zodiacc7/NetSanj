@@ -148,6 +148,8 @@ public static class Lang
     public static string LblSignalPath => T("مسیر API وضعیت سیگنال (اختیاری)", "Signal status API path (optional)");
     public static string SigHistory => T("ثبت روند سیگنال", "Record signal trend");
     public static string SigHttps => T("اول HTTPS (امن‌تر)", "Try HTTPS first (safer)");
+    public static string LblModemTest => T("تست اتصال مودم", "Test modem connection");
+    public static string BtnRunTest => T("تست کن", "Test");
 
     public static string CauseTitle => T("تشخیص: مشکل کجاست؟", "Diagnosis: where is the problem?");
     public static string Cause(FaultCause c) => c switch

@@ -186,7 +186,20 @@ public sealed class NetMonitor
                 snap.SignalHistory = _signalHistory.ToList();
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch { }
+            catch (Exception ex)
+            {
+                // حتی اگر لایه‌ی محلی بترکد، کاربر باید دلیل را ببیند
+                snap.Local = new LocalNetResult { Enabled = true, Error = ex.GetType().Name };
+            }
+        }
+        else
+        {
+            // لایه‌ی محلی خاموش است → کارت سیگنال نباید بی‌صدا خالی بماند
+            snap.Local = new LocalNetResult
+            {
+                Enabled = false,
+                Error = "تست مودم و سیگنال خاموش است — در تنظیمات، «تست مودم و سیگنال وای‌فای» را روشن کنید"
+            };
         }
 
         Evaluate(snap);
@@ -316,6 +329,8 @@ public sealed class NetMonitor
                     if (r.GatewayIp.Length == 0) r.GatewayIp = cand;
                     r.ModemMs = r.ModemMs > 0 ? r.ModemMs : 1;
                     _lastModemStats = info.stats;
+                    if (info.stats.Diagnostic is { Lines.Count: > 0 } md)
+                        r.ModemPageNote = md.Summary.Length > 0 ? md.Summary : r.ModemPageNote;
                     if (info.signal.SignalPct >= 0 || !double.IsNaN(info.signal.Rsrp) || info.signal.Note.Length > 0)
                         _lastLte = info.signal;
                     break;

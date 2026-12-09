@@ -81,6 +81,7 @@ internal static class Program
         await Test("MCI: NONE→NaN، PLMN→اپراتور، فرکانس→باند", MciValueParsing);
         await Test("MCI: سطح سیگنال، اطلاعات سیستم، مصرف و سرعت", MciStatsParsing);
         await Test("MCI: تشخیص دستگاه و مقاومت در برابر XML خراب", MciDetection);
+        await Test("MCI: شکست هرگز بی‌صدا نیست (گزارش گام‌به‌گام)", MciFailureIsNeverSilent);
 
         Console.WriteLine("──────────────────────────────────────────────");
         TestKit.WriteReport(_report);
@@ -1075,6 +1076,27 @@ internal static class Program
         Assert(Math.Abs(stats.MonthGb - 12.75) < 0.01, "month=" + stats.MonthGb);
         Assert(Math.Abs(stats.YearGb - 17.5) < 0.01, "year=" + stats.YearGb);
         return Task.CompletedTask;
+    }
+
+    private static async Task MciFailureIsNeverSilent()
+    {
+        // ← سناریوی واقعی کاربر: آدرس درست ولی آن‌جا چیزی نیست
+        var diag = await LocalNet.TestModemAsync("127.0.0.1", 1, "admin", "admin", true, 600);
+        Assert(!diag.Ok, "closed port must not report success");
+        Assert(diag.Lines.Count >= 2, "هر تلاش باید یک خط گزارش بدهد؛ خطوط=" + diag.Lines.Count);
+        Assert(diag.Summary.Length > 0, "خلاصه نباید خالی باشد (دقیقاً همان باگ «هیچ اتفاقی نیفتاد»)");
+        Assert(diag.Text.Contains("127.0.0.1"), "آدرس تلاش‌شده باید در گزارش باشد");
+        Assert(diag.Text.Contains("✗"), "شکست باید علامت ✗ بخورد");
+
+        // آدرس خالی → پیام راهنما، نه استثنا
+        var empty = await LocalNet.TestModemAsync("", 80, "", "", true, 500);
+        Assert(!empty.Ok && empty.Summary.Contains("آدرس"), "empty host needs guidance: " + empty.Summary);
+
+        // HTTP سروری که MCI نیست (صفحه‌ی HTML معمولی) → باید بگوید «پاسخ MCI نبود»، نه سکوت
+        await using var server = new HttpServer("lte");
+        var notMci = await LocalNet.TestModemAsync("127.0.0.1", server.Port, "", "", false, 800);
+        Assert(!notMci.Ok, "a generic HTML page is not an MCI modem");
+        Assert(notMci.Text.Contains("topicons") || notMci.Summary.Length > 0, "must explain what was tried");
     }
 
     private static Task MciDetection()

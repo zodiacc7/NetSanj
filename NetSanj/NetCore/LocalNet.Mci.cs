@@ -401,7 +401,7 @@ public static partial class LocalNet
 
     private static async Task<MciContext?> AcquireAsync(
         string host, int port, string user, string pass, int timeoutMs, CancellationToken ct,
-        string? preferredBase = null)
+        string? preferredBase = null, ModemDiagnostic? diag = null)
     {
         string key = $"{host}:{port}|{user}";
         MciContext? ctx = null;
@@ -410,7 +410,11 @@ public static partial class LocalNet
             if (_mci is { LoggedIn: true } c && c.Key == key && DateTime.Now - c.Born < MciSessionTtl)
                 return c;
             if (_mciLockedKey == key && DateTime.Now < _mciLockedUntil)
+            {
+                diag?.Add(false, "در دوره‌ی خنک‌شدن",
+                    $"تا {(_mciLockedUntil - DateTime.Now).TotalSeconds:0} ثانیه‌ی دیگر تلاش نمی‌کنیم (مودم بعد از ۳ ورود ناموفق قفل می‌کند)");
                 return null;    // در دوره‌ی خنک‌شدن؛ مودم را قفل نمی‌کنیم
+            }
         }
 
         var jar = new CookieContainer();
@@ -462,6 +466,7 @@ public static partial class LocalNet
                 _mciLockedUntil = DateTime.Now + LockoutCooldown;   // مودم ۳ دقیقه قفل می‌کند؛ ما بیشتر صبر می‌کنیم
                 _mciLastNote = why + " — تا ۵ دقیقه دوباره تلاش نمی‌شود";
             }
+            diag?.Add(false, "setUserCheck", why + $" (state={state})");
             return null;
         }
 
@@ -478,6 +483,7 @@ public static partial class LocalNet
                 _mciLockedUntil = DateTime.Now + LockoutCooldown;
                 _mciLastNote = "ورود رد شد (state=" + finalState + ") — تا ۵ دقیقه دوباره تلاش نمی‌شود";
             }
+            diag?.Add(false, "setLOGINvalue", "ورود رد شد (state=" + finalState + ")");
             return null;
         }
 
@@ -485,6 +491,8 @@ public static partial class LocalNet
         var sess = await SendAsync(http, HttpMethod.Get,
             $"{baseUrl}/cgi-bin/maintenance.cgi?Command=getSessinStok", null, "", ct);
         string sessStok = MciValue(sess.body, "sess_stok");
+
+        diag?.Add(true, "setLOGINvalue", "لاگین پذیرفته شد");
 
         ctx = new MciContext
         {
@@ -512,59 +520,115 @@ public static partial class LocalNet
         string host, int port, string user, string pass, int timeoutMs, CancellationToken ct = default,
         bool httpsFirst = true)
     {
-        var stats = new ModemStats { MciDetected = true };
+        var diag = new ModemDiagnostic { MciDetected = false };
+        var (sig, stats) = await ReadMciCoreAsync(host, port, user, pass, timeoutMs, ct, httpsFirst, diag);
+        Diag = diag;
+        return (sig, stats);
+    }
+
+    private static ModemDiagnostic? _diag;
+    /// <summary>گزارش گام‌به‌گام آخرین تلاش خواندن مودم (برای دکمه‌ی «تست اتصال مودم»)</summary>
+    public static ModemDiagnostic? Diag { get => _diag; private set => _diag = value; }
+
+    /// <summary>
+    /// هستهٔ درایور MCI. اگر دستگاه MCI نباشد، <c>null</c> برمی‌گرداند ولی دلیلش در <paramref name="diag"/> می‌ماند.
+    /// </summary>
+    private static async Task<(LinkSignal signal, ModemStats stats)?> ReadMciCoreAsync(
+        string host, int port, string user, string pass, int timeoutMs, CancellationToken ct,
+        bool httpsFirst, ModemDiagnostic diag)
+    {
+        var stats = new ModemStats { MciDetected = false };
         var sig = new LinkSignal { Enabled = true, Kind = "Lte", Source = "MCI" };
 
-        // ── تشخیص با topicons (بدون احراز هویت) ──
-        // اگر رمز داریم، HTTPS را اول امتحان می‌کنیم: در این فریم‌ور رمز متن ساده می‌رود.
-        bool wantHttps = httpsFirst && !string.IsNullOrEmpty(pass);
-        string scheme = port == 443 || wantHttps ? "https" : "http";
-        int usePort = port;
-        if (wantHttps) usePort = 443;
-        string baseUrl = $"{scheme}://{host}:{usePort}";
-        using (var probeHttp = NewClient(new CookieContainer(), timeoutMs))
+        diag.Add($"میزبان: {host} · پورت: {port} · کاربر: {(user.Length > 0 ? user : "(خالی)")} · رمز: {(pass.Length > 0 ? "دارد" : "(خالی)")}");
+
+        // آدرس‌هایی که امتحان می‌کنیم: اول آن‌که کاربر داده، بعد بقیه
+        var tries = new List<string>();
+        if (port == 443) tries.Add($"https://{host}:443");
+        else if (httpsFirst && pass.Length > 0) { tries.Add($"https://{host}:443"); tries.Add($"http://{host}:{port}"); }
+        else { tries.Add($"http://{host}:{port}"); tries.Add($"https://{host}:443"); }
+        if (!tries.Contains($"http://{host}:{port}")) tries.Add($"http://{host}:{port}");
+
+        using var probeHttp = NewClient(new CookieContainer(), timeoutMs);
+        string? workingBase = null;
+        string topBody = "";
+
+        foreach (var candidate in tries)
         {
             var top = await SendAsync(probeHttp, HttpMethod.Get,
-                $"{baseUrl}/cgi-bin/topicons.cgi?Command=getTopIcons", null, "", ct);
+                $"{candidate}/cgi-bin/topicons.cgi?Command=getTopIcons", null, "", ct);
 
-            // اگر HTTPS جواب نداد، HTTP را امتحان کن (و برعکس)
-            if (!(top.ok && LooksLikeMciXml(top.body, "topIcons")))
+            if (!top.ok)
             {
-                string altBase = wantHttps ? $"http://{host}:{port}" : $"https://{host}:443";
-                var t2 = await SendAsync(probeHttp, HttpMethod.Get,
-                    $"{altBase}/cgi-bin/topicons.cgi?Command=getTopIcons", null, "", ct);
-                if (t2.ok && LooksLikeMciXml(t2.body, "topIcons")) { top = t2; baseUrl = altBase; }
+                diag.Add(false, candidate, "بدون پاسخ (" + (top.err.Length > 0 ? top.err : "تایم‌اوت") + ")");
+                continue;
             }
-
-            if (!top.ok || !LooksLikeMciXml(top.body, "topIcons"))
-                return null;     // MCI نیست
-
-            stats.Scheme = baseUrl.StartsWith("https", StringComparison.Ordinal) ? "https" : "http";
-            ParseMciTopIcons(top.body, sig, stats);
-            stats.Readable = true;
-            stats.Note = "مودم MCI LT643 شناسایی شد";
+            if (LooksLikeMciXml(top.body, "topIcons"))
+            {
+                diag.Add(true, candidate + "/cgi-bin/topicons.cgi", "پاسخ XML مودم MCI");
+                workingBase = candidate;
+                topBody = top.body;
+                break;
+            }
+            if (top.code is 401 or 403)
+            {
+                diag.Add(true, candidate, $"زنده است ولی احراز هویت می‌خواهد (HTTP {top.code})");
+                workingBase = candidate;
+                break;
+            }
+            string hint = top.body.Length == 0 ? "بدنه‌ی خالی" : "HTML/" + top.body.Length + " بایت";
+            diag.Add(false, candidate + "/cgi-bin/topicons.cgi", $"پاسخ MCI نبود (HTTP {top.code}, {hint})");
         }
 
-        // ── بدون رمز: همان سطح سیگنال کافی است ──
-        if (string.IsNullOrEmpty(user) || string.IsNullOrEmpty(pass))
+        if (workingBase == null)
+        {
+            diag.Summary = "به مودم در این آدرس/پورت نمی‌رسیم. " +
+                           "آدرس مودم معمولاً ۱۹۲.۱۶۸.۰.۱ است؛ پورت را ۸۰ یا ۴۴۳ بگذارید و مطمئن شوید به همان وای‌فای مودم وصل هستید.";
+            stats.Note = diag.Summary;
+            sig.Note = diag.Summary;
+            return (sig, stats);   // ← دیگر null برنمی‌گردانیم: دلیل شکست نمایش داده می‌شود
+        }
+
+        stats.Scheme = workingBase.StartsWith("https", StringComparison.Ordinal) ? "https" : "http";
+
+        if (topBody.Length > 0)
+        {
+            ParseMciTopIcons(topBody, sig, stats);
+            stats.Readable = true;
+            stats.MciDetected = true;
+            diag.MciDetected = true;
+            diag.Add(true, "مودم MCI LT643 شناسایی شد", "سطح سیگنال خام: " + (stats.SignalLevel >= 0 ? stats.SignalLevel + " از ۷" : "نامشخص"));
+        }
+        else
+        {
+            // صفحه‌ی topicons احراز هویت خواست؛ بدون آن جلو می‌رویم (شاید login.cgi باز باشد)
+            diag.Add(false, "topicons.cgi", "بدون احراز هویت جواب نداد — تلاش برای ورود");
+        }
+
+        if (user.Length == 0 || pass.Length == 0)
         {
             stats.LoginRequired = true;
             stats.Note = "برای RSRP/RSRQ/SINR/باند، نام کاربری و رمز صفحه‌ی مودم را در تنظیمات وارد کنید";
             sig.Note = stats.Note;
             sig.Source = "MCI (topicons)";
+            diag.Summary = "مودم شناسایی شد" + (stats.SignalLevel >= 0 ? $" و سطح سیگنال {stats.SignalLevel} از ۷" : "") +
+                           " — برای اعداد دقیق، نام کاربری و رمز را وارد کنید.";
             return (sig, stats);
         }
 
-        // ── با رمز: نشست + خواندن کامل ──
-        var ctx = await AcquireAsync(host, port, user, pass, timeoutMs, ct, baseUrl);
+        // ── ورود ──
+        var ctx = await AcquireAsync(host, port, user, pass, timeoutMs, ct, workingBase, diag);
         if (ctx == null)
         {
             stats.LoginRequired = true;
             stats.Note = MciNote.Length > 0 ? MciNote : "ورود به مودم ناموفق بود";
             sig.Note = stats.Note;
             sig.Source = "MCI (topicons)";
+            diag.Summary = "مودم شناسایی شد ولی ورود انجام نشد: " + stats.Note;
             return (sig, stats);
         }
+
+        diag.Add(true, "ورود موفق", "توکن نشست دریافت شد");
 
         string b = ctx.Base;
         var wireless = SendAsync(ctx.Http, HttpMethod.Get, $"{b}/cgi-bin/wirelessstatus.cgi?Command=GetWireless", null, "", ct);
@@ -578,27 +642,76 @@ public static partial class LocalNet
         {
             ParseMciWireless(w.body, sig, stats);
             stats.Readable = true;
+            stats.MciDetected = true;
             stats.LoginRequired = false;
+            diag.Add(true, "wirelessstatus.cgi", sig.SignalPct >= 0 ? $"سیگنال {sig.SignalPct}٪" : "پاسخ آمد ولی مقدار سیگنال NONE بود");
         }
-        else if (!w.ok)
+        else
         {
-            // نشست مرده است → دفعه‌ی بعد از نو لاگین می‌کنیم
             ResetMci();
-            stats.Note = "پاسخ وضعیت سیگنال از مودم نیامد (" + w.err + ")";
+            diag.Add(false, "wirelessstatus.cgi", w.ok ? "پاسخ XML موردانتظار نبود" : "بدون پاسخ (" + w.err + ")");
+            stats.Note = "پاسخ وضعیت سیگنال از مودم نیامد";
         }
 
         var si = await sysinfo;
-        if (si.ok) ParseMciSysInfo(si.body, stats);
-        var th = await throughput;
-        if (th.ok) ParseMciThroughput(th.body, stats);
-        var ns = await netstat;
-        if (ns.ok) ParseMciNetStat(ns.body, stats);
+        if (si.ok) { ParseMciSysInfo(si.body, stats); diag.Add(true, "systeminfo.cgi", stats.Model.Length > 0 ? stats.Model : "خوانده شد"); }
+        else diag.Add(false, "systeminfo.cgi", si.err);
 
-        if (stats.Scheme == "http" && !string.IsNullOrEmpty(pass))
+        var th = await throughput;
+        if (th.ok && !double.IsNaN(stats.DlRate)) diag.Add(true, "throughput.cgi", "سرعت لحظه‌ای خوانده شد");
+
+        var ns = await netstat;
+        if (ns.ok && !double.IsNaN(stats.MonthGb)) diag.Add(true, "net_statistics.cgi", $"مصرف ماه: {stats.MonthGb:0.##} GB");
+
+        if (stats.Scheme == "http" && pass.Length > 0)
             stats.SecurityNote = "رمز روی HTTP (پورت ۸۰) فرستاده شد؛ اگر مودم HTTPS دارد پورت ۴۴۳ را تنظیم کنید";
 
         if (sig.SignalPct < 0 && sig.Bars >= 0) sig.SignalPct = sig.Bars * 20;
-        if (sig.SignalPct < 0 && double.IsNaN(sig.Rsrp)) sig.Note = "مودم پاسخ داد ولی مقدار سیگنال NONE بود (شاید آنتن/سیم‌کارت وصل نیست)";
+        if (sig.SignalPct < 0 && double.IsNaN(sig.Rsrp))
+            sig.Note = "مودم پاسخ داد ولی مقدار سیگنال NONE بود (شاید آنتن/سیم‌کارت وصل نیست)";
+
+        diag.Ok = stats.Readable;
+        diag.Summary = sig.SignalPct >= 0
+            ? $"سیگنال {sig.SignalPct}٪" + (double.IsNaN(sig.Rsrp) ? "" : $" · RSRP {sig.Rsrp:0} dBm") + " — همه‌چیز کار می‌کند"
+            : "مودم پاسخ داد ولی مقدار سیگنال ناموجود بود";
         return (sig, stats);
+    }
+
+    /// <summary>تست مستقل اتصال مودم برای دکمه‌ی تنظیمات — با آدرس و رمزِ همان لحظه‌ی فرم (دور زدن کش)</summary>
+    public static async Task<ModemDiagnostic> TestModemAsync(
+        string host, int port, string user, string pass, bool httpsFirst, int timeoutMs, CancellationToken ct = default)
+    {
+        ResetMci();
+        var diag = new ModemDiagnostic();
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            diag.Add(false, "آدرس مودم خالی است", "مثلاً 192.168.0.1 را وارد کنید");
+            diag.Summary = "آدرس مودم وارد نشده.";
+            return diag;
+        }
+        try
+        {
+            var r = await ReadMciCoreAsync(host.Trim(), port, user, pass, timeoutMs, ct, httpsFirst, diag);
+            if (r == null)
+            {
+                diag.Summary = "پاسخ MCI نبود — مودم احتمالاً از خانوادهٔ MCI LT643 نیست. " +
+                               "در این حالت از مسیر عمومی (صفحه‌ی مودم) استفاده می‌شود.";
+                return diag;
+            }
+            var (sig, stats) = r.Value;
+            if (diag.Summary.Length == 0 || !diag.Ok)
+            {
+                if (sig.SignalPct >= 0)
+                    diag.Summary = $"سیگنال {sig.SignalPct}٪" + (double.IsNaN(sig.Rsrp) ? "" : $" · RSRP {sig.Rsrp:0} dBm");
+                else if (stats.Note.Length > 0) diag.Summary = stats.Note;
+            }
+            return diag.Summary.Length > 0 ? diag : new ModemDiagnostic { Summary = "پاسخ گرفتیم ولی داده‌ی سیگنال نبود." };
+        }
+        catch (Exception ex)
+        {
+            diag.Add(false, "خطای غیرمنتظره", ex.GetType().Name + ": " + ex.Message);
+            diag.Summary = "خطا در تست: " + ex.GetType().Name;
+            return diag;
+        }
     }
 }

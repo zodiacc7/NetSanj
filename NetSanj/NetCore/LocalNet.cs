@@ -285,12 +285,14 @@ public static partial class LocalNet
         var stats = new ModemStats();
 
         // ۰) درایور اختصاصی MCI LT643 (EG3013TW / GDM7243QT) — CGI+XML با نشست لاگین
-        //    اگر دستگاه از این خانواده نباشد null برمی‌گردد و مسیرهای عمومی ادامه می‌دهند.
+        //    اگر مودم از این خانواده باشد، پاسخِ دارای دلیل برمی‌گردد (حتی وقتی چیزی خوانده نشد).
         if (string.IsNullOrWhiteSpace(customPath))
         {
             var mci = await ReadMciAsync(modemIp, port, user, pass, timeoutMs, ct, httpsFirst);
-            if (mci != null) return mci.Value;
+            if (mci is { } m && (m.stats.MciDetected || m.signal.SignalPct >= 0 || m.stats.Readable))
+                return m;      // MCI است → نتیجه را (با دلیل موفقیت/شکست) برگردان
         }
+        var mciDiag = Diag;
 
         // ۰.۵) مسیر API اختصاصی (اگر کاربر داده باشد) — دقیق‌ترین حالت
         if (!string.IsNullOrWhiteSpace(customPath))
@@ -358,6 +360,12 @@ public static partial class LocalNet
         }
 
         stats.Note = "صفحه‌ی مدیریت مودم در دسترس نبود";
+        // دلیل واقعیِ تلاش‌ها را از دست نده: کاربر باید بداند چرا «هیچ اتفاقی» نیفتاد
+        if (mciDiag != null && mciDiag.Summary.Length > 0)
+            stats.Note = mciDiag.Summary;
+        else
+            stats.Note = "به مودم نرسیدیم — آدرس و پورت را در تنظیمات بررسی کنید";
+        stats.Diagnostic = mciDiag;
         sig.Note = stats.Note;
         return (sig, stats);
     }
