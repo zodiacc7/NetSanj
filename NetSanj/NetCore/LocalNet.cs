@@ -284,7 +284,15 @@ public static class LocalNet
         var sig = new LinkSignal { Enabled = true, Kind = "Lte", Source = "modem" };
         var stats = new ModemStats();
 
-        // ۰) مسیر API اختصاصی (اگر کاربر داده باشد) — دقیق‌ترین حالت
+        // ۰) درایور اختصاصی MCI LT643 (EG3013TW / GDM7243QT) — CGI+XML با نشست لاگین
+        //    اگر دستگاه از این خانواده نباشد null برمی‌گردد و مسیرهای عمومی ادامه می‌دهند.
+        if (string.IsNullOrWhiteSpace(customPath))
+        {
+            var mci = await ReadMciAsync(modemIp, port, user, pass, timeoutMs, ct);
+            if (mci != null) return mci.Value;
+        }
+
+        // ۰.۵) مسیر API اختصاصی (اگر کاربر داده باشد) — دقیق‌ترین حالت
         if (!string.IsNullOrWhiteSpace(customPath))
         {
             var apiRes = await GetJsonAsync(modemIp, port, customPath, user, pass, timeoutMs, ct);
