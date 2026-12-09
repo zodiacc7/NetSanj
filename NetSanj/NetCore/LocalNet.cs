@@ -178,7 +178,7 @@ public static partial class LocalNet
                 AutomaticDecompression = System.Net.DecompressionMethods.None,
             };
             using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(timeoutMs) };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd("NetSanj/1.4");
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("NetSanj/1.5");
             if (!string.IsNullOrEmpty(user))
                 http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
                     "Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(user + ":" + pass)));
@@ -279,7 +279,7 @@ public static partial class LocalNet
     /// </summary>
     public static async Task<(LinkSignal signal, ModemStats stats)> ReadModemAsync(
         string modemIp, int port, string user, string pass, string? customPath,
-        int timeoutMs, CancellationToken ct = default)
+        int timeoutMs, bool httpsFirst = true, CancellationToken ct = default)
     {
         var sig = new LinkSignal { Enabled = true, Kind = "Lte", Source = "modem" };
         var stats = new ModemStats();
@@ -288,7 +288,7 @@ public static partial class LocalNet
         //    اگر دستگاه از این خانواده نباشد null برمی‌گردد و مسیرهای عمومی ادامه می‌دهند.
         if (string.IsNullOrWhiteSpace(customPath))
         {
-            var mci = await ReadMciAsync(modemIp, port, user, pass, timeoutMs, ct);
+            var mci = await ReadMciAsync(modemIp, port, user, pass, timeoutMs, ct, httpsFirst);
             if (mci != null) return mci.Value;
         }
 

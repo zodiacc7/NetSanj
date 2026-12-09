@@ -734,6 +734,7 @@
                                 <CheckBox x:Name="GatewayPingCheck" Content="پینگ ICMP به مودم" IsChecked="True"/>
                                 <CheckBox x:Name="GatewayHttpCheck" Content="درخواست صفحه‌ی مودم" IsChecked="True" Margin="18,0,0,0"/>
                                 <CheckBox x:Name="SignalHistoryCheck" Content="ثبت روند سیگنال" IsChecked="True" Margin="18,0,0,0"/>
+                                <CheckBox x:Name="ModemHttpsCheck" Content="اول HTTPS (امن‌تر)" IsChecked="True" Margin="18,0,0,0"/>
                             </StackPanel>
                             <Grid Margin="0,10,0,0">
                                 <Grid.ColumnDefinitions>
@@ -788,7 +789,7 @@
                        TextTrimming="CharacterEllipsis"/>
             <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Left" Margin="12,0,0,0">
                 <Ellipse x:Name="FooterDot" Width="7" Height="7" Fill="#35D07F" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                <TextBlock x:Name="FooterVersion" Style="{StaticResource Muted}" FlowDirection="LeftToRight" Text="NetSanj 1.4.0"/>
+                <TextBlock x:Name="FooterVersion" Style="{StaticResource Muted}" FlowDirection="LeftToRight" Text="NetSanj 1.5.0"/>
             </StackPanel>
         </Grid>
     </Grid>

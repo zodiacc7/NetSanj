@@ -289,7 +289,7 @@ public sealed class NetMonitor
                     var info = await LocalNet.ReadModemAsync(cand, Settings.GatewayHttpPort,
                         Settings.ModemLoginUser, Settings.ModemLoginPass,
                         string.IsNullOrWhiteSpace(Settings.ModemSignalPath) ? null : Settings.ModemSignalPath,
-                        Math.Min(2200, Settings.TimeoutMs), ct);
+                        Math.Min(2200, Settings.TimeoutMs), Settings.ModemHttpsFirst, ct);
 
                     bool answered = info.signal.SignalPct >= 0 || info.stats.Readable || info.stats.LoginRequired ||
                                     LocalNet.HasRadioData(info.signal.Note);

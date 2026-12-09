@@ -171,6 +171,7 @@ public partial class MainWindow : Window
         LblModemPass.Text = Lang.LblModemPass;
         LblSignalPath.Text = Lang.LblSignalPath;
         SignalHistoryCheck.Content = Lang.SigHistory;
+        ModemHttpsCheck.Content = Lang.SigHttps;
         if (_last != null) RenderLocal(_last);
 
         // فیلترشکن
@@ -279,6 +280,7 @@ public partial class MainWindow : Window
         GatewayPingCheck.IsChecked = _settings.GatewayPingEnabled;
         GatewayHttpCheck.IsChecked = _settings.GatewayHttpEnabled;
         SignalHistoryCheck.IsChecked = _settings.SignalHistoryEnabled;
+        ModemHttpsCheck.IsChecked = _settings.ModemHttpsFirst;
         ModemUserBox.Text = _settings.ModemLoginUser;
         ModemPassBox.Text = _settings.ModemLoginPass;
         SignalPathBox.Text = _settings.ModemSignalPath;
@@ -322,6 +324,9 @@ public partial class MainWindow : Window
         _settings.GatewayPingEnabled = GatewayPingCheck.IsChecked == true;
         _settings.GatewayHttpEnabled = GatewayHttpCheck.IsChecked == true;
         _settings.SignalHistoryEnabled = SignalHistoryCheck.IsChecked == true;
+        bool httpsWas = _settings.ModemHttpsFirst;
+        _settings.ModemHttpsFirst = ModemHttpsCheck.IsChecked == true;
+        if (httpsWas != _settings.ModemHttpsFirst) LocalNet.ResetMci();
         _settings.ModemLoginUser = ModemUserBox.Text.Trim();
         _settings.ModemLoginPass = ModemPassBox.Text;
         _settings.ModemSignalPath = SignalPathBox.Text.Trim();
