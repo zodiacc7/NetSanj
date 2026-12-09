@@ -750,6 +750,23 @@
                                     <TextBox x:Name="ModemPassBox" Text=""/>
                                 </StackPanel>
                             </Grid>
+                            <!-- تست اتصال مودم: گزارش گام‌به‌گام -->
+                            <Border Background="#10151C" CornerRadius="9" Padding="11" Margin="0,10,0,0">
+                                <StackPanel>
+                                    <Grid>
+                                        <TextBlock x:Name="LblModemTest" Text="تست اتصال مودم" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        <Button x:Name="BtnModemTest" Content="تست کن" HorizontalAlignment="Left"
+                                                Padding="14,5" Click="BtnModemTest_Click"/>
+                                    </Grid>
+                                    <TextBlock x:Name="ModemTestSummary" Style="{StaticResource Muted}" Margin="0,8,0,0"
+                                               TextWrapping="Wrap" Text=""/>
+                                    <TextBox x:Name="ModemTestLog" Margin="0,6,0,0" IsReadOnly="True" AcceptsReturn="True"
+                                             TextWrapping="Wrap" FontFamily="Consolas, Courier New" FontSize="11.5"
+                                             Height="118" VerticalScrollBarVisibility="Auto" Background="#0B0F14"
+                                             BorderThickness="0" Visibility="Collapsed" FlowDirection="LeftToRight"/>
+                                </StackPanel>
+                            </Border>
+
                             <StackPanel Margin="0,10,0,0">
                                 <TextBlock x:Name="LblSignalPath" Text="مسیر API وضعیت سیگنال (اختیاری)" Style="{StaticResource Muted}" Margin="0,0,0,6" TextWrapping="Wrap"/>
                                 <TextBox x:Name="SignalPathBox" Text=""/>
@@ -789,7 +806,7 @@
                        TextTrimming="CharacterEllipsis"/>
             <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Left" Margin="12,0,0,0">
                 <Ellipse x:Name="FooterDot" Width="7" Height="7" Fill="#35D07F" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                <TextBlock x:Name="FooterVersion" Style="{StaticResource Muted}" FlowDirection="LeftToRight" Text="NetSanj 1.5.0"/>
+                <TextBlock x:Name="FooterVersion" Style="{StaticResource Muted}" FlowDirection="LeftToRight" Text="NetSanj 1.5.1"/>
             </StackPanel>
         </Grid>
     </Grid>

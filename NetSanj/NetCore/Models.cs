@@ -292,6 +292,25 @@ public sealed class ModemStats
     public double TxTotal { get; set; } = double.NaN;
     public double MonthGb { get; set; } = double.NaN;  // مصرف ماه جاری مودم
     public double YearGb { get; set; } = double.NaN;   // مجموع ۱۲ ماه ثبت‌شده در مودم
+    public ModemDiagnostic? Diagnostic { get; set; }   // گزارش گام‌به‌گام آخرین تلاش
+}
+
+/// <summary>
+/// نتیجه‌ی «تست اتصال مودم» — گزارش گام‌به‌گام تا هیچ شکستی بی‌صدا نماند.
+/// هر خط یک تلاش با آدرس، کد پاسخ و توضیح است.
+/// </summary>
+public sealed class ModemDiagnostic
+{
+    public List<string> Lines { get; } = new();
+    public bool Ok { get; set; }
+    public bool MciDetected { get; set; }
+    public string Summary { get; set; } = "";
+
+    public void Add(string line) => Lines.Add(line);
+    public void Add(bool ok, string what, string detail = "") =>
+        Lines.Add((ok ? "✓ " : "✗ ") + what + (detail.Length > 0 ? " — " + detail : ""));
+
+    public string Text => string.Join(Environment.NewLine, Lines);
 }
 
 /// <summary>یک نمونه در تاریخچه‌ی سیگنال — برای دیدن روند و افت‌وخیز</summary>

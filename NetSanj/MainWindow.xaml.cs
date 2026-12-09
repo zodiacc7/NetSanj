@@ -172,6 +172,8 @@ public partial class MainWindow : Window
         LblSignalPath.Text = Lang.LblSignalPath;
         SignalHistoryCheck.Content = Lang.SigHistory;
         ModemHttpsCheck.Content = Lang.SigHttps;
+        LblModemTest.Text = Lang.LblModemTest;
+        BtnModemTest.Content = Lang.BtnRunTest;
         if (_last != null) RenderLocal(_last);
 
         // فیلترشکن
@@ -346,6 +348,60 @@ public partial class MainWindow : Window
 
         SettingsStore.Save(_settings);
         ApplyStartup(_settings.StartWithWindows);
+    }
+
+    /// <summary>
+    /// «تست اتصال مودم» — همان لحظه، با آدرس/کاربر/رمزِ داخل فرم (نه تنظیمات ذخیره‌شده)
+    /// و گزارش گام‌به‌گام تا اگر چیزی خوانده نشد، دلیلش روی صفحه باشد.
+    /// </summary>
+    private async void BtnModemTest_Click(object sender, RoutedEventArgs e)
+    {
+        string host = GatewayBox.Text.Trim();
+        int port = int.TryParse(ModemPortBox.Text.Trim(), out int p) && p > 0 ? p : 80;
+        string user = ModemUserBox.Text.Trim();
+        string pass = ModemPassBox.Text;
+
+        if (host.Length == 0)
+        {
+            // اگر آدرس نداده، همان گیت‌وی فعلی را پیشنهاد/استفاده کن
+            var gw = _last?.Local?.GatewayIp ?? LocalNet.DetectAdapter("")?.GatewayIp ?? "";
+            if (gw.Length > 0)
+            {
+                host = gw;
+                GatewayBox.Text = gw;
+            }
+        }
+
+        BtnModemTest.IsEnabled = false;
+        ModemTestLog.Visibility = Visibility.Visible;
+        ModemTestSummary.Text = "در حال تست…";
+        ModemTestLog.Text = "";
+        try
+        {
+            var diag = await LocalNet.TestModemAsync(host, port, user, pass,
+                ModemHttpsCheck.IsChecked == true, 2500, CancellationToken.None);
+
+            ModemTestLog.Text = diag.Text;
+            ModemTestSummary.Text = diag.Summary;
+            ModemTestSummary.Foreground = new SolidColorBrush(diag.Ok
+                ? Color.FromRgb(0x35, 0xD0, 0x7F)
+                : Color.FromRgb(0xF5, 0xB9, 0x4A));
+
+            // اگر تست موفق بود، همان مقادیر را ذخیره کن تا پایش هم فوراً ازشان استفاده کند
+            if (diag.Ok)
+            {
+                ApplySettingsFromUi();
+                FooterText.Text = Lang.SettingsSaved + " — " + DateTime.Now.ToString("HH:mm:ss");
+            }
+        }
+        catch (Exception ex)
+        {
+            ModemTestSummary.Text = "خطا در تست: " + ex.Message;
+        }
+        finally
+        {
+            BtnModemTest.IsEnabled = true;
+        }
     }
 
     private void BtnSaveSettings_Click(object sender, RoutedEventArgs e)
@@ -675,6 +731,7 @@ public partial class MainWindow : Window
         ModemPageText.Text = local switch
         {
             null => "",
+            { Enabled: false, Error.Length: > 0 } => local.Error,
             { ModemPageReachable: false, ModemReachable: true } => local.ModemPageNote.Length > 0 ? local.ModemPageNote : Lang.LocalModemNoPage,
             { ModemPageReachable: false, ModemReachable: false } when local.GatewayIp.Length > 0 => local.Error.Length > 0 ? local.Error : Lang.LocalNoAdapter,
             { Error: "گیت‌وی/آداپتور فعال پیدا نشد" } => Lang.LocalNoAdapter,
@@ -818,7 +875,10 @@ public partial class MainWindow : Window
         }
         else
         {
-            SignalQualityText.Text = Lang.SigNoData;
+            string why = s.Local?.Error.Length > 0 == true ? s.Local!.Error
+                : s.Local == null || !s.Local.Enabled ? "تست مودم خاموش است"
+                : Lang.SigNoData;
+            SignalQualityText.Text = why;
             SignalQualityText.Foreground = new SolidColorBrush(Color.FromRgb(0x93, 0xA0, 0xB4));
         }
 

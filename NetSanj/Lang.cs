@@ -148,6 +148,8 @@ public static class Lang
     public static string LblSignalPath => T("مسیر API وضعیت سیگنال (اختیاری)", "Signal status API path (optional)");
     public static string SigHistory => T("ثبت روند سیگنال", "Record signal trend");
     public static string SigHttps => T("اول HTTPS (امن‌تر)", "Try HTTPS first (safer)");
+    public static string LblModemTest => T("تست اتصال مودم", "Test modem connection");
+    public static string BtnRunTest => T("تست کن", "Test");
 
     public static string CauseTitle => T("تشخیص: مشکل کجاست؟", "Diagnosis: where is the problem?");
     public static string Cause(FaultCause c) => c switch
@@ -350,7 +352,7 @@ public static class Lang
     public static string ResetSettingsBody => T("همه تنظیمات به مقادیر پیش‌فرض برمی‌گردد. تاریخچه پاک نمی‌شود.", "All settings return to defaults. History is kept.");
     public static string ResetDone => T("تنظیمات به پیش‌فرض برگشت", "Settings were reset");
     public static string DataPathLbl => T("محل ذخیره تنظیمات و تاریخچه", "Settings and history are stored in");
-    public static string AppVersion => "1.5.0";
+    public static string AppVersion => "1.5.1";
 
     // ───────────── فوتر/عمومی ─────────────
     public static string LastCheck(DateTime t, int normal, int fast) => T(
