@@ -83,6 +83,7 @@ internal static class Program
         await Test("MCI: تشخیص دستگاه و مقاومت در برابر XML خراب", MciDetection);
         await Test("MCI: شکست هرگز بی‌صدا نیست (گزارش گام‌به‌گام)", MciFailureIsNeverSilent);
         await Test("MCI: صفحه‌ی ورود/303 و حدس سازنده", MciLoginPageDetection);
+        await Test("MCI: توصیف پاسخ و تشخیص داده‌ی سیگنال در کاوش", MciDescribeAndSignalDetection);
 
         Console.WriteLine("──────────────────────────────────────────────");
         TestKit.WriteReport(_report);
@@ -1102,6 +1103,25 @@ internal static class Program
         Assert(LocalNet.VendorHint("<div>TP-LINK Archer</div>").Contains("TP-Link"), "TP-Link");
         Assert(LocalNet.VendorHint("<title>Nokia WiFi</title>").Contains("Nokia"), "عنوان ناشناخته هم برگردانده می‌شود");
         Assert(LocalNet.VendorHint("<html><body>hi</body></html>") == "", "بدون نشانه → خالی");
+        return Task.CompletedTask;
+    }
+
+    private static Task MciDescribeAndSignalDetection()
+    {
+        // گزارش باید نوع پاسخ را درست بگوید (لاگ کاربر: HTML/11142 بایت)
+        Assert(LocalNet.Describe("<html><head><title>4G LTE WiFi Router</title></head></html>")
+                .Contains("HTML") && LocalNet.Describe("<html></html>").Contains("بایت"), "HTML description");
+        Assert(LocalNet.Describe("<?xml version=\"1.0\"?><xml><a>1</a></xml>").Contains("XML"), "XML description");
+        Assert(LocalNet.Describe("{\"a\":1}").Contains("JSON"), "JSON description");
+        Assert(LocalNet.Describe("").Contains("خالی"), "empty body");
+        Assert(LocalNet.Describe("<title>4G LTE WiFi Router</title>").Contains("4G LTE WiFi Router"), "title in description");
+
+        // تشخیص «اینجا داده‌ی سیگنال هست؟» — مبنای علامت ★ در کاوش
+        Assert(LocalNet.MciHasSignalData("<td>RSRP</td><td>-92</td>"), "RSRP is signal data");
+        Assert(LocalNet.MciHasSignalData("<div>SINR: 12</div>"), "SINR");
+        Assert(LocalNet.MciHasSignalData("<span>signal_strength=72</span>"), "signal_strength");
+        Assert(!LocalNet.MciHasSignalData("<html><title>4G LTE WiFi Router</title><body>Login</body></html>"),
+            "a plain login page is not signal data");
         return Task.CompletedTask;
     }
 

@@ -174,6 +174,7 @@ public partial class MainWindow : Window
         ModemHttpsCheck.Content = Lang.SigHttps;
         LblModemTest.Text = Lang.LblModemTest;
         BtnModemTest.Content = Lang.BtnRunTest;
+        BtnModemProbe.Content = Lang.BtnProbe;
         if (_last != null) RenderLocal(_last);
 
         // فیلترشکن
@@ -401,6 +402,42 @@ public partial class MainWindow : Window
         finally
         {
             BtnModemTest.IsEnabled = true;
+        }
+    }
+
+    /// <summary>«کاوش مودم»: endpointها را می‌گردد تا برای فریم‌ورهای غیرمعمول بدانیم داده کجاست</summary>
+    private async void BtnModemProbe_Click(object sender, RoutedEventArgs e)
+    {
+        string host = GatewayBox.Text.Trim();
+        int port = int.TryParse(ModemPortBox.Text.Trim(), out int p) && p > 0 ? p : 80;
+        bool https = ModemHttpsCheck.IsChecked == true;
+
+        if (host.Length == 0)
+        {
+            host = _last?.Local?.GatewayIp ?? LocalNet.DetectAdapter("")?.GatewayIp ?? "";
+            if (host.Length > 0) GatewayBox.Text = host;
+        }
+
+        BtnModemProbe.IsEnabled = false;
+        ModemTestLog.Visibility = Visibility.Visible;
+        ModemTestSummary.Text = "در حال کاوش endpointها…";
+        ModemTestLog.Text = "";
+        try
+        {
+            var diag = await LocalNet.ProbeModemAsync(host, port, https, 2000, CancellationToken.None);
+            ModemTestLog.Text = diag.Text;
+            ModemTestSummary.Text = diag.Summary;
+            ModemTestSummary.Foreground = new SolidColorBrush(diag.Ok
+                ? Color.FromRgb(0x35, 0xD0, 0x7F)
+                : Color.FromRgb(0xF5, 0xB9, 0x4A));
+        }
+        catch (Exception ex)
+        {
+            ModemTestSummary.Text = "خطا در کاوش: " + ex.Message;
+        }
+        finally
+        {
+            BtnModemProbe.IsEnabled = true;
         }
     }
 
