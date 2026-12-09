@@ -82,6 +82,7 @@ internal static class Program
         await Test("MCI: سطح سیگنال، اطلاعات سیستم، مصرف و سرعت", MciStatsParsing);
         await Test("MCI: تشخیص دستگاه و مقاومت در برابر XML خراب", MciDetection);
         await Test("MCI: شکست هرگز بی‌صدا نیست (گزارش گام‌به‌گام)", MciFailureIsNeverSilent);
+        await Test("MCI: صفحه‌ی ورود/303 و حدس سازنده", MciLoginPageDetection);
 
         Console.WriteLine("──────────────────────────────────────────────");
         TestKit.WriteReport(_report);
@@ -1075,6 +1076,32 @@ internal static class Program
         LocalNet.ParseMciNetStat(MciNetStatXml, stats);
         Assert(Math.Abs(stats.MonthGb - 12.75) < 0.01, "month=" + stats.MonthGb);
         Assert(Math.Abs(stats.YearGb - 17.5) < 0.01, "year=" + stats.YearGb);
+        return Task.CompletedTask;
+    }
+
+    private static Task MciLoginPageDetection()
+    {
+        // ← همان چیزی که در لاگ کاربر دیده شد: HTTP 200 با HTML معمولی
+        Assert(!LocalNet.LooksLikeMciXml(
+            "<html><head><title>Router</title></head><body><form action=/login.cgi>" +
+            "<input type=password name=rand_PWD></form></body></html>", "topIcons"),
+            "a plain HTML login page must not look like MCI XML");
+
+        // صفحه‌ی ورود را باید بشناسیم (هم با فرم رمز، هم با نام فیلدهای MCI)
+        Assert(LocalNet.LooksLikeHtmlLogin("<input type=\"password\" name=pw>"), "type=password");
+        Assert(LocalNet.LooksLikeHtmlLogin("<input name=\"rand_PWD\">"), "rand_PWD (فیلد خود مودم MCI)");
+        Assert(!LocalNet.LooksLikeHtmlLogin("<html><body>Welcome</body></html>"), "no password → not login");
+
+        // ۳۰۳ به صفحه‌ی ورود هم «زنده بودن» است
+        Assert(LocalNet.IsLoginPath("/login.html"), "/login.html");
+        Assert(LocalNet.IsLoginPath("/cgi-bin/login.cgi?x=1"), "login.cgi");
+        Assert(!LocalNet.IsLoginPath("/index.html"), "/index.html is not a login path");
+
+        // حدس سازنده — برای این‌که به کاربر بگوییم روی آن IP چه دستگاهی است
+        Assert(LocalNet.VendorHint("<title>MCI LT643</title>").Contains("MCI"), "MCI از عنوان");
+        Assert(LocalNet.VendorHint("<div>TP-LINK Archer</div>").Contains("TP-Link"), "TP-Link");
+        Assert(LocalNet.VendorHint("<title>Nokia WiFi</title>").Contains("Nokia"), "عنوان ناشناخته هم برگردانده می‌شود");
+        Assert(LocalNet.VendorHint("<html><body>hi</body></html>") == "", "بدون نشانه → خالی");
         return Task.CompletedTask;
     }
 

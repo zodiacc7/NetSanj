@@ -88,7 +88,7 @@ public static partial class LocalNet
         return http;
     }
 
-    private static async Task<(bool ok, string body, int code, string err)> SendAsync(
+    private static async Task<(bool ok, string body, int code, string err, string redirectTo)> SendAsync(
         HttpClient http, HttpMethod method, string url, string? form, string stok, CancellationToken ct)
     {
         try
@@ -101,11 +101,13 @@ public static partial class LocalNet
 
             using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct);
             string body = await resp.Content.ReadAsStringAsync(ct);
-            return (true, body, (int)resp.StatusCode, "");
+            string redirect = resp.Headers.Location?.ToString()
+                              ?? (resp.Headers.TryGetValues("Location", out var ls) ? ls.FirstOrDefault() ?? "" : "");
+            return (true, body, (int)resp.StatusCode, "", redirect);
         }
-        catch (OperationCanceledException) { return (false, "", 0, "تایم‌اوت"); }
-        catch (HttpRequestException ex) { return (false, "", 0, ex.GetType().Name); }
-        catch (Exception ex) { return (false, "", 0, ex.GetType().Name); }
+        catch (OperationCanceledException) { return (false, "", 0, "تایم‌اوت", ""); }
+        catch (HttpRequestException ex) { return (false, "", 0, ex.GetType().Name, ""); }
+        catch (Exception ex) { return (false, "", 0, ex.GetType().Name, ""); }
     }
 
     /// <summary>آیا پاسخ، XML مودم است؟ (ریشه‌ی <c>&lt;xml&gt;</c> یا تگ موردانتظار)</summary>
@@ -115,6 +117,43 @@ public static partial class LocalNet
          (body.Contains("<xml", StringComparison.OrdinalIgnoreCase) && body.Contains("</xml>", StringComparison.OrdinalIgnoreCase)));
 
     // ─────────────────────────── خواندن مقدارها ───────────────────────────
+
+    /// <summary>آیا مسیر ریدایرکت، صفحه‌ی ورود است؟</summary>
+    public static bool IsLoginPath(string path) =>
+        !string.IsNullOrEmpty(path) &&
+        (path.Contains("login", StringComparison.OrdinalIgnoreCase) ||
+         path.Contains("logon", StringComparison.OrdinalIgnoreCase) ||
+         path.Contains("auth", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>آیا HTML یک فرم رمز دارد؟ (صفحه‌ی ورود وب‌سرور)</summary>
+    public static bool LooksLikeHtmlLogin(string html) =>
+        !string.IsNullOrEmpty(html) &&
+        System.Text.RegularExpressions.Regex.IsMatch(html,
+            @"(?i)type\s*=\s*[\""']?password|name\s*=\s*[\""']?(rand_PWD|password|pwd)|<form[^>]+login",
+            System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromMilliseconds(250));
+
+    /// <summary>
+    /// حدس نشانه‌ی مودم از عنوان صفحه (وقتی لاگین لازم است و نمی‌توانیم داخل را ببینیم).
+    /// خروجی: «MCI LT643» یا «TP-Link» یا «» — فقط برای راهنمایی کاربر، نه تصمیم‌گیری.
+    /// </summary>
+    public static string VendorHint(string html)
+    {
+        if (string.IsNullOrEmpty(html)) return "";
+        foreach (var (needle, name) in new[]
+                 {
+                     ("lt643", "MCI LT643"), ("eg3013", "MCI LT643"), ("mci", "MCI"),
+                     ("gdm7243", "GCT GDM7243"), ("tp-link", "TP-Link"), ("tplink", "TP-Link"),
+                     ("d-link", "D-Link"), ("dlink", "D-Link"), ("huawei", "Huawei"),
+                     ("zte", "ZTE"), ("tenda", "Tenda"), ("asus", "ASUS"), ("mercusys", "Mercusys"),
+                     ("totolink", "TOTOLINK"), ("mifi", "MIFI"), ("dlink", "D-Link"),
+                 })
+            if (html.Contains(needle, StringComparison.OrdinalIgnoreCase)) return name;
+
+        // عنوان صفحه را هم ببین
+        var m = System.Text.RegularExpressions.Regex.Match(html, @"<title[^>]*>([^<]{2,60})</title>",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(250));
+        return m.Success ? m.Groups[1].Value.Trim() : "";
+    }
 
     private static readonly string[] NoneTokens = { "", "none", "null", "n/a", "na", "-", "--", "0x0" };
 
@@ -539,6 +578,7 @@ public static partial class LocalNet
     {
         var stats = new ModemStats { MciDetected = false };
         var sig = new LinkSignal { Enabled = true, Kind = "Lte", Source = "MCI" };
+        string vendorHint = "";
 
         diag.Add($"میزبان: {host} · پورت: {port} · کاربر: {(user.Length > 0 ? user : "(خالی)")} · رمز: {(pass.Length > 0 ? "دارد" : "(خالی)")}");
 
@@ -570,12 +610,22 @@ public static partial class LocalNet
                 topBody = top.body;
                 break;
             }
-            if (top.code is 401 or 403)
+
+            // صفحه‌ی ورودِ وب‌سرور (نه خود MCI) — کاملاً طبیعی است، رمز می‌خواهد.
+            // ۳۰۳ با Location=/login.html هم همین معنی را می‌دهد.
+            bool loginPage = top.code is 401 or 403
+                          || (top.code is 301 or 302 or 303 or 307 or 308 && IsLoginPath(top.redirectTo))
+                          || LooksLikeHtmlLogin(top.body);
+            if (loginPage)
             {
-                diag.Add(true, candidate, $"زنده است ولی احراز هویت می‌خواهد (HTTP {top.code})");
+                diag.Add(true, candidate, top.code is 401 or 403
+                    ? $"زنده است؛ صفحه‌ی ورود (HTTP {top.code})"
+                    : $"زنده است؛ صفحه‌ی ورود دارد (HTTP {top.code}) — برای اطمینان، ورود را هم امتحان می‌کنیم");
                 workingBase = candidate;
+                vendorHint = VendorHint(top.body);
                 break;
             }
+
             string hint = top.body.Length == 0 ? "بدنه‌ی خالی" : "HTML/" + top.body.Length + " بایت";
             diag.Add(false, candidate + "/cgi-bin/topicons.cgi", $"پاسخ MCI نبود (HTTP {top.code}, {hint})");
         }
@@ -583,7 +633,8 @@ public static partial class LocalNet
         if (workingBase == null)
         {
             diag.Summary = "به مودم در این آدرس/پورت نمی‌رسیم. " +
-                           "آدرس مودم معمولاً ۱۹۲.۱۶۸.۰.۱ است؛ پورت را ۸۰ یا ۴۴۳ بگذارید و مطمئن شوید به همان وای‌فای مودم وصل هستید.";
+                           "برای مودم MCI LT643 آدرس پیش‌فرض ۱۹۲.۱۶۸.۰.۱ است (نه .۱.۱)؛ " +
+                           "پورت را ۸۰ یا ۴۴۳ بگذارید و مطمئن شوید به وای‌فای همان مودم وصل هستید.";
             stats.Note = diag.Summary;
             sig.Note = diag.Summary;
             return (sig, stats);   // ← دیگر null برنمی‌گردانیم: دلیل شکست نمایش داده می‌شود
@@ -601,8 +652,8 @@ public static partial class LocalNet
         }
         else
         {
-            // صفحه‌ی topicons احراز هویت خواست؛ بدون آن جلو می‌رویم (شاید login.cgi باز باشد)
-            diag.Add(false, "topicons.cgi", "بدون احراز هویت جواب نداد — تلاش برای ورود");
+            // صفحه‌ی ورود گرفتیم؛ خودِ MCI را هنوز ندیده‌ایم ولی login.cgi را امتحان می‌کنیم
+            diag.Add(true, "topicons.cgi", "بدون ورود، داده نداد (طبیعی است) — سراغ login.cgi می‌رویم");
         }
 
         if (user.Length == 0 || pass.Length == 0)
@@ -624,7 +675,8 @@ public static partial class LocalNet
             stats.Note = MciNote.Length > 0 ? MciNote : "ورود به مودم ناموفق بود";
             sig.Note = stats.Note;
             sig.Source = "MCI (topicons)";
-            diag.Summary = "مودم شناسایی شد ولی ورود انجام نشد: " + stats.Note;
+            diag.Summary = (stats.MciDetected ? "مودم MCI شناسایی شد" : "مودم" + (vendorHint.Length > 0 ? " (" + vendorHint + ")" : "")) +
+                           " ولی ورود انجام نشد: " + stats.Note;
             return (sig, stats);
         }
 
@@ -677,6 +729,78 @@ public static partial class LocalNet
         return (sig, stats);
     }
 
+    /// <summary>
+    /// وقتی آدرس داده‌شده مودم MCI نیست: صفحه را باز می‌کند، نام سازنده را حدس می‌زند،
+    /// و آدرس‌های محتمل دیگر در همان شبکه را هم می‌گردد. برای این‌که کاربر حدس نزند.
+    /// </summary>
+    public static async Task IdentifyAsync(
+        string host, int port, int timeoutMs, ModemDiagnostic diag, CancellationToken ct)
+    {
+        using var http = NewClient(new CookieContainer(), timeoutMs);
+        string url = $"http://{host}:{port}/";
+
+        var home = await SendAsync(http, HttpMethod.Get, url, null, "", ct);
+        if (!home.ok)
+        {
+            diag.Add(false, "باز کردن صفحه‌ی خانه", home.err);
+            return;
+        }
+
+        string title = System.Text.RegularExpressions.Regex.Match(home.body,
+            @"<title[^>]*>([^<]{2,60})</title>",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase,
+            TimeSpan.FromMilliseconds(250)) is { Success: true } tm ? tm.Groups[1].Value.Trim() : "";
+
+        string vendor = VendorHint(home.body);
+        diag.Add(true, "صفحه‌ی خانه باز شد",
+            $"HTTP {home.code} · {home.body.Length} بایت" + (title.Length > 0 ? " · عنوان: " + title : ""));
+        if (vendor.Length > 0)
+            diag.Add(true, "احتمال سازنده", vendor +
+                (vendor.Contains("MCI") ? " — ولی CGI آن جواب نداد؛ شاید فریم‌ور غیرمعمول یا آدرس اشتباه است" : ""));
+        else
+            diag.Add(false, "سازنده ناشناخته", "هیچ نشانه‌ای از MCI/TP-Link/Huawei/ZTE… در صفحه نبود");
+
+        // آدرس‌های محتمل دیگر در همان /24
+        string? gw = DetectAdapter("")?.GatewayIp is { Length: > 0 } g ? g
+                   : DetectAdapter()?.GatewayIp;
+        if (string.IsNullOrEmpty(gw))
+            gw = host;
+
+        string sub = Subnet24(gw);
+        // آدرس پیش‌فرض MCI LT643 اول، بعد گیت‌وی واقعی، بعد میزبان‌های رایج همان /24
+        var candidates = new[] { "192.168.0.1", "192.168.1.1", gw, $"{sub}1", $"{sub}254", "192.168.8.1", "192.168.100.1" }
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Distinct()
+            .Where(x => x != host)
+            .Take(7)
+            .ToArray();
+
+        var found = new List<string>();
+        foreach (var cand in candidates)
+        {
+            if (ct.IsCancellationRequested) break;
+            var t = await SendAsync(http, HttpMethod.Get,
+                $"http://{cand}/cgi-bin/topicons.cgi?Command=getTopIcons", null, "", ct);
+            if (t.ok && LooksLikeMciXml(t.body, "topIcons"))
+            {
+                found.Add(cand);
+                diag.Add(true, "مودم MCI پیدا شد", cand + " ← این آدرس را در «آدرس مودم» بگذارید");
+                continue;
+            }
+            var h = await SendAsync(http, HttpMethod.Get, $"http://{cand}/", null, "", ct);
+            if (h.ok && (h.code == 200 || h.code is 401 or 403))
+            {
+                string v = VendorHint(h.body);
+                diag.Add(true, "دستگاه دیگری پاسخ داد",
+                    cand + $" (HTTP {h.code}" + (v.Length > 0 ? ", " + v : "") + ") — مودم MCI نیست");
+            }
+        }
+
+        if (found.Count == 0)
+            diag.Add(false, "هیچ MCI در آدرس‌های نزدیک پیدا نشد",
+                "آدرس پشت مودم را بخوانید؛ یا یک‌بار مودم را ری‌استارت کنید تا IP پیش‌فرض ۱۹۲.۱۶۸.۰.۱ برگردد");
+    }
+
     /// <summary>تست مستقل اتصال مودم برای دکمه‌ی تنظیمات — با آدرس و رمزِ همان لحظه‌ی فرم (دور زدن کش)</summary>
     public static async Task<ModemDiagnostic> TestModemAsync(
         string host, int port, string user, string pass, bool httpsFirst, int timeoutMs, CancellationToken ct = default)
@@ -699,6 +823,12 @@ public static partial class LocalNet
                 return diag;
             }
             var (sig, stats) = r.Value;
+            if (!stats.MciDetected)
+            {
+                diag.Add("— بررسی این‌که چه دستگاهی روی این آدرس است —");
+                try { await IdentifyAsync(host.Trim(), port, timeoutMs, diag, ct); }
+                catch (Exception ex) { diag.Add(false, "شناسایی دستگاه", ex.GetType().Name); }
+            }
             if (diag.Summary.Length == 0 || !diag.Ok)
             {
                 if (sig.SignalPct >= 0)
