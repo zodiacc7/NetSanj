@@ -424,7 +424,16 @@ public partial class MainWindow : Window
         ModemTestLog.Text = "";
         try
         {
-            var diag = await LocalNet.ProbeModemAsync(host, port, https, 2000, CancellationToken.None);
+            var diag = await LocalNet.ProbeModemAsync(host, port, https, 2200, CancellationToken.None,
+                ModemUserBox.Text.Trim(), ModemPassBox.Text);
+
+            // صفحهٔ ورود را ذخیره کن تا اگر ورود با جاوااسکریپت/هش است، بتوانیم بفهمیم
+            string saved = "";
+            try { saved = await LocalNet.SaveLoginPageAsync(host, port, https, 2200, CancellationToken.None); }
+            catch { }
+            if (saved.Length > 0 && diag.Lines.Count > 0)
+                diag.Add("صفحهٔ ورود ذخیره شد (برای فرستادن): " + saved);
+
             ModemTestLog.Text = diag.Text;
             ModemTestSummary.Text = diag.Summary;
             ModemTestSummary.Foreground = new SolidColorBrush(diag.Ok
