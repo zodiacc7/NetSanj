@@ -172,9 +172,6 @@ public partial class MainWindow : Window
         LblSignalPath.Text = Lang.LblSignalPath;
         SignalHistoryCheck.Content = Lang.SigHistory;
         ModemHttpsCheck.Content = Lang.SigHttps;
-        LblModemTest.Text = Lang.LblModemTest;
-        BtnModemTest.Content = Lang.BtnRunTest;
-        BtnModemProbe.Content = Lang.BtnProbe;
         if (_last != null) RenderLocal(_last);
 
         // فیلترشکن
@@ -183,7 +180,6 @@ public partial class MainWindow : Window
         LblProxyHost.Text = Lang.ProxyHostLbl;
         LblProxyPort.Text = Lang.ProxyPortLbl;
         ProxyHelpText.Text = Lang.ProxyHelp;
-        BtnProxyTest.Content = Lang.ProxyTestBtn;
         LblProxyUser.Text = Lang.ProxyUserLbl;
         LblProxyPass.Text = Lang.ProxyPassLbl;
         ProxyAuthHint.Text = Lang.ProxyAuthHint;
@@ -201,7 +197,6 @@ public partial class MainWindow : Window
         ColHdrDuration.Text = Lang.ColDuration;
         BtnClearHistory.Content = Lang.ClearHistory;
         BtnOpenFolder.Content = Lang.OpenDataFolder;
-        BtnTestAlarm.Content = Lang.TestAlarm;
         LblSummary.Text = Lang.SummaryTitle;
         EmptyHistoryText.Text = Lang.NoHistory;
 
@@ -349,105 +344,6 @@ public partial class MainWindow : Window
 
         SettingsStore.Save(_settings);
         ApplyStartup(_settings.StartWithWindows);
-    }
-
-    /// <summary>
-    /// «تست اتصال مودم» — همان لحظه، با آدرس/کاربر/رمزِ داخل فرم (نه تنظیمات ذخیره‌شده)
-    /// و گزارش گام‌به‌گام تا اگر چیزی خوانده نشد، دلیلش روی صفحه باشد.
-    /// </summary>
-    private async void BtnModemTest_Click(object sender, RoutedEventArgs e)
-    {
-        string host = GatewayBox.Text.Trim();
-        int port = int.TryParse(ModemPortBox.Text.Trim(), out int p) && p > 0 ? p : 80;
-        string user = ModemUserBox.Text.Trim();
-        string pass = ModemPassBox.Text;
-
-        if (host.Length == 0)
-        {
-            // اگر آدرس نداده، همان گیت‌وی فعلی را پیشنهاد/استفاده کن
-            var gw = _last?.Local?.GatewayIp ?? LocalNet.DetectAdapter("")?.GatewayIp ?? "";
-            if (gw.Length > 0)
-            {
-                host = gw;
-                GatewayBox.Text = gw;
-            }
-        }
-
-        BtnModemTest.IsEnabled = false;
-        ModemTestLog.Visibility = Visibility.Visible;
-        ModemTestSummary.Text = "در حال تست…";
-        ModemTestLog.Text = "";
-        try
-        {
-            var diag = await LocalNet.TestModemAsync(host, port, user, pass,
-                ModemHttpsCheck.IsChecked == true, 2500, CancellationToken.None);
-
-            ModemTestLog.Text = diag.Text;
-            ModemTestSummary.Text = diag.Summary;
-            ModemTestSummary.Foreground = new SolidColorBrush(diag.Ok
-                ? Color.FromRgb(0x35, 0xD0, 0x7F)
-                : Color.FromRgb(0xF5, 0xB9, 0x4A));
-
-            // اگر تست موفق بود، همان مقادیر را ذخیره کن تا پایش هم فوراً ازشان استفاده کند
-            if (diag.Ok)
-            {
-                ApplySettingsFromUi();
-                FooterText.Text = Lang.SettingsSaved + " — " + DateTime.Now.ToString("HH:mm:ss");
-            }
-        }
-        catch (Exception ex)
-        {
-            ModemTestSummary.Text = "خطا در تست: " + ex.Message;
-        }
-        finally
-        {
-            BtnModemTest.IsEnabled = true;
-        }
-    }
-
-    /// <summary>«کاوش مودم»: endpointها را می‌گردد تا برای فریم‌ورهای غیرمعمول بدانیم داده کجاست</summary>
-    private async void BtnModemProbe_Click(object sender, RoutedEventArgs e)
-    {
-        string host = GatewayBox.Text.Trim();
-        int port = int.TryParse(ModemPortBox.Text.Trim(), out int p) && p > 0 ? p : 80;
-        bool https = ModemHttpsCheck.IsChecked == true;
-
-        if (host.Length == 0)
-        {
-            host = _last?.Local?.GatewayIp ?? LocalNet.DetectAdapter("")?.GatewayIp ?? "";
-            if (host.Length > 0) GatewayBox.Text = host;
-        }
-
-        BtnModemProbe.IsEnabled = false;
-        ModemTestLog.Visibility = Visibility.Visible;
-        ModemTestSummary.Text = "در حال کاوش endpointها…";
-        ModemTestLog.Text = "";
-        try
-        {
-            var diag = await LocalNet.ProbeModemAsync(host, port, https, 2200, CancellationToken.None,
-                ModemUserBox.Text.Trim(), ModemPassBox.Text);
-
-            // صفحهٔ ورود را ذخیره کن تا اگر ورود با جاوااسکریپت/هش است، بتوانیم بفهمیم
-            string saved = "";
-            try { saved = await LocalNet.SaveLoginPageAsync(host, port, https, 2200, CancellationToken.None); }
-            catch { }
-            if (saved.Length > 0 && diag.Lines.Count > 0)
-                diag.Add("صفحهٔ ورود ذخیره شد (برای فرستادن): " + saved);
-
-            ModemTestLog.Text = diag.Text;
-            ModemTestSummary.Text = diag.Summary;
-            ModemTestSummary.Foreground = new SolidColorBrush(diag.Ok
-                ? Color.FromRgb(0x35, 0xD0, 0x7F)
-                : Color.FromRgb(0xF5, 0xB9, 0x4A));
-        }
-        catch (Exception ex)
-        {
-            ModemTestSummary.Text = "خطا در کاوش: " + ex.Message;
-        }
-        finally
-        {
-            BtnModemProbe.IsEnabled = true;
-        }
     }
 
     private void BtnSaveSettings_Click(object sender, RoutedEventArgs e)
@@ -889,10 +785,11 @@ public partial class MainWindow : Window
             : net.Length > 0 ? net
             : EM_DASH;
 
-        // ── منبع داده ──
-        SignalSourceText.Text = lte?.Source.Length > 0 ? lte.Source
+        // ── منبع داده ── (با پیشوند فارسی، جدا از عنوان کارت تا روی هم نیفتند)
+        string srcLabel = lte?.Source.Length > 0 ? lte.Source
             : s.Modem is { LoginRequired: true } ? "login required"
             : wifi != null ? "netsh" : "";
+        SignalSourceText.Text = srcLabel.Length > 0 ? Lang.SigSourceNote(srcLabel) : "";
 
         // هشدار امنیتی درایور MCI (رمز روی HTTP)
         if (!string.IsNullOrEmpty(s.Modem?.SecurityNote))
@@ -1132,14 +1029,7 @@ public partial class MainWindow : Window
         UpdateSummary();
     }
 
-    // ── آزمایش آلارم / بازگردانی تنظیمات ──
-
-    private void BtnTestAlarm_Click(object sender, RoutedEventArgs e)
-    {
-        if (SoundCheck.IsChecked == true) SystemSounds.Asterisk.Play();
-        if (NotifyCheck.IsChecked == true) TrayBalloon(Lang.TestAlarmTitle, Lang.TestAlarmBody);
-        FooterText.Text = Lang.TestAlarmTitle + " — " + DateTime.Now.ToString("HH:mm:ss");
-    }
+    // ── بازگردانی تنظیمات ──
 
     private void BtnResetSettings_Click(object sender, RoutedEventArgs e)
     {
@@ -1234,42 +1124,6 @@ public partial class MainWindow : Window
             _speedCts?.Dispose();
             _speedCts = null;
             BtnSpeed.Content = Lang.StartSpeed;
-        }
-    }
-
-    private async void BtnProxyTest_Click(object sender, RoutedEventArgs e)
-    {
-        BtnProxyTest.IsEnabled = false;
-        VpnResultTitle.Text = Lang.VpnStatusLbl;
-        VpnResultDetail.Text = Lang.VpnChecking;
-        var prevContent = BtnProxyTest.Content;
-        BtnProxyTest.Content = Lang.ProxyOnlyTesting;
-
-        // از یک پایشگر جداگانه و کپیِ تنظیمات استفاده می‌کنیم تا «تست» با پایش دائم قاطی نشود
-        var tmpSettings = BackupForUi();
-        tmpSettings.ProxyEnabled = true;
-
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(40));
-        try
-        {
-            var probe = new NetMonitor(tmpSettings);
-            var snap = await probe.CheckOnceAsync(cts.Token, fetchGeo: true);
-            if (_last != null)
-            {
-                // نتیجه پروکسی/تأخیر را به آخرین وضعیت زنده اضافه کن، ولی سطح کلی را دست نزن
-                _last.Proxy = snap.Proxy;
-                _last.DirectGeo = snap.DirectGeo;
-            }
-            RenderProxyOnly(snap);
-        }
-        catch (OperationCanceledException)
-        {
-            VpnResultDetail.Text = Lang.ProxyError("تایم‌اوت");
-        }
-        finally
-        {
-            BtnProxyTest.IsEnabled = true;
-            BtnProxyTest.Content = prevContent;
         }
     }
 

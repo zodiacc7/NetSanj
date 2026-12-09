@@ -25,15 +25,19 @@
             <Setter Property="FontFamily" Value="{StaticResource FaFont}"/>
             <Setter Property="FontSize" Value="13"/>
         </Style>
-        <Style x:Key="H1" TargetType="TextBlock">
+        <!-- BasedOn روی استایل ضمنی TextBlock تا Foreground/FontFamily به‌ارث برسد؛
+             بدون این، H1/H2 به رنگ پیش‌فرض ویندوز (تقریباً مشکی) می‌افتند و در تم دارک ناخوانا می‌شوند -->
+        <Style x:Key="H1" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
             <Setter Property="FontSize" Value="22"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
         </Style>
-        <Style x:Key="H2" TargetType="TextBlock">
+        <Style x:Key="H2" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
             <Setter Property="FontSize" Value="15"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
         </Style>
-        <Style x:Key="Muted" TargetType="TextBlock">
+        <Style x:Key="Muted" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
             <Setter Property="Foreground" Value="{StaticResource MutedBrush}"/>
             <Setter Property="FontSize" Value="12"/>
         </Style>

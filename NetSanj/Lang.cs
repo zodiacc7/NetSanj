@@ -96,8 +96,8 @@ public static class Lang
     public static string LblSignal => T("سیگنال", "Signal");
     public static string LblLink => T("لینک", "Link");
     public static string LblIsp => T("اتصال بیرون (اپراتور)", "Uplink (operator)");
-    public static string LocalReachable => T("می‌رسیم", "reachable");
-    public static string LocalUnreachable => T("نمی‌رسیم", "unreachable");
+    public static string LocalReachable => T("در دسترس", "reachable");
+    public static string LocalUnreachable => T("در دسترس نیست", "unreachable");
     public static string LocalUnknown => T("نامشخص", "unknown");
     public static string LocalNone => T("—", "—");
     public static string LocalModemNoPage => T("مودم پینگ می‌دهد ولی صفحه‌ی وب ندارد", "modem answers ping but has no web page");
@@ -353,7 +353,10 @@ public static class Lang
     public static string ResetSettingsBody => T("همه تنظیمات به مقادیر پیش‌فرض برمی‌گردد. تاریخچه پاک نمی‌شود.", "All settings return to defaults. History is kept.");
     public static string ResetDone => T("تنظیمات به پیش‌فرض برگشت", "Settings were reset");
     public static string DataPathLbl => T("محل ذخیره تنظیمات و تاریخچه", "Settings and history are stored in");
-    public static string AppVersion => "1.5.4";
+    public static string AppVersion => "1.6.1";
+
+    /// <summary>برچسب منبع دادهٔ سیگنال — جدا از عنوان کارت، تا روی هم نیفتند</summary>
+    public static string SigSourceNote(string source) => T($"منبع داده: {source}", $"data source: {source}");
 
     // ───────────── فوتر/عمومی ─────────────
     public static string LastCheck(DateTime t, int normal, int fast) => T(
