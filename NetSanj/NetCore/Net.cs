@@ -148,7 +148,7 @@ public static class Net
             }
 
             var sw = Stopwatch.StartNew();
-            string req = $"HEAD {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: NetSanj/1.5\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n";
+            string req = $"HEAD {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: NetSanj/1.6\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n";
 
             try
             {
@@ -347,7 +347,7 @@ public static class Net
             cts.CancelAfter(Math.Max(TimeoutMs, 6000));
             await tcp.ConnectAsync(host, 80, cts.Token);
             var s = tcp.GetStream();
-            string req = $"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: NetSanj/1.5\r\nAccept: application/json\r\nConnection: close\r\n\r\n";
+            string req = $"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: NetSanj/1.6\r\nAccept: application/json\r\nConnection: close\r\n\r\n";
             await s.WriteAsync(Encoding.ASCII.GetBytes(req), cts.Token);
             await s.FlushAsync(cts.Token);
 
@@ -369,7 +369,7 @@ public static class Net
             await tcp.ConnectAsync(host, 443, cts.Token);
             var ssl = new SslStream(tcp.GetStream(), false);
             await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = host }, cts.Token);
-            string req = $"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: NetSanj/1.5\r\nAccept: application/json\r\nConnection: close\r\n\r\n";
+            string req = $"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: NetSanj/1.6\r\nAccept: application/json\r\nConnection: close\r\n\r\n";
             await ssl.WriteAsync(Encoding.ASCII.GetBytes(req), cts.Token);
             await ssl.FlushAsync(cts.Token);
 
@@ -451,7 +451,7 @@ public static class Net
 
         // سرور ممکن است بیشتر از درخواست بفرستد؛ به همین دلیل با Content-Length سقف می‌گذاریم
         long bodyRoom = 0;
-        string req = $"GET /__down?bytes={want} HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: NetSanj/1.5\r\nAccept: */*\r\nConnection: close\r\n\r\n";
+        string req = $"GET /__down?bytes={want} HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: NetSanj/1.6\r\nAccept: */*\r\nConnection: close\r\n\r\n";
         var sw = Stopwatch.StartNew();
         double firstByteMs = -1;
         await ssl.WriteAsync(Encoding.ASCII.GetBytes(req), cts.Token);
@@ -523,7 +523,7 @@ public static class Net
         var ssl = new SslStream(tcp.GetStream(), false);
         await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "speed.cloudflare.com" }, cts.Token);
 
-        string head = "POST /__up HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: NetSanj/1.5\r\nContent-Type: application/octet-stream\r\n" +
+        string head = "POST /__up HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: NetSanj/1.6\r\nContent-Type: application/octet-stream\r\n" +
                       $"Content-Length: {bytes}\r\nConnection: close\r\n\r\n";
         await ssl.WriteAsync(Encoding.ASCII.GetBytes(head), cts.Token);
         await ssl.FlushAsync(cts.Token);

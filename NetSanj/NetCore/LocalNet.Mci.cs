@@ -7,19 +7,29 @@ using System.Xml.Linq;
 namespace NetSanj;
 
 /// <summary>
-/// درایور اختصاصی مودم <b>MCI LT643</b> (کد محصول EG3013TW، چیپست GCT GDM7243QT، فریم‌ور B7243QT 3.1.4).
+/// درایور اختصاصی مودم‌های <b>خانوادهٔ MCI CGI</b> — دو فریم‌ور شناخته‌شده:
+/// <list type="bullet">
+/// <item><b>MCI LT643</b> (کد محصول EG3013TW، چیپست GCT GDM7243QT، فریم‌ور B7243QT 3.1.4، LAN 192.168.0.1)
+///       — <c>topicons.cgi</c> بدون لاگین جواب می‌دهد و برای تشخیص/سطح سیگنال کافی است.</item>
+/// <item><b>MCI HA6400</b> («4G LTE WiFi Router»، فریم‌ور 3.1.4، lte_fw 0.3.4.1، LAN 192.168.1.1)
+///       — وب‌سرور <b>catch-all</b> است: هر آدرسی بدون نشست، همان صفحهٔ ورود را برمی‌گرداند
+///       (حتی <c>login.cgi?Command=getLoginStok</c> بدون هدرهای مرورگر). همهٔ داده‌ها پشت لاگین است.</item>
+/// </list>
 ///
-/// این دستگاه REST/JSON ندارد؛ همه‌ی APIها به شکل
+/// هر دو REST/JSON ندارند؛ همه‌ی APIها به شکل
 ///   <c>GET /cgi-bin/&lt;name&gt;.cgi?Command=&lt;Command&gt;</c>  → XML
-///   <c>POST /cgi-bin/&lt;name&gt;.cgi</c> با بدنه‌ی <c>Command=…</c> + هدر <c>X-Stok</c>
-/// هستند و پیش‌نیازشان یک نشست لاگین است:
-///   ۱) <c>login.cgi?Command=getLoginStok</c> → login_stok
-///   ۲) <c>login.cgi</c> با <c>setUserCheck</c>
-///   ۳) <c>login.cgi</c> با <c>setLOGINvalue</c>
-///   ۴) <c>maintenance.cgi?Command=getSessinStok</c> → sess_stok (برای POSTها: هدر X-Stok)
+///   <c>POST /cgi-bin/&lt;name&gt;.cgi</c> با بدنه‌ی <c>Command=…</c> (+ هدر <c>X-Stok</c> روی LT643)
+/// هستند و نشستشان با کوکی <c>session_id</c> است:
+///   ۱) <c>login.cgi?Command=getLoginInit</c>            → وضعیت قفل (مثل GetLoginInitState در صفحهٔ ورود)
+///   ۲) <c>login.cgi?Command=getLoginStok</c>           → login_stok
+///   ۳) <c>login.cgi</c> با <c>setUserCheck</c>          → state: ۱=OK، ۲=کاربر دیگر، ۳=ادمین، ۴=رمز غلط
+///   ۴) اگر state=۲: <c>logoutAllusers</c> (همان دکمهٔ تأیید پنل) و دوباره <c>setUserCheck</c>
+///   ۵) <c>login.cgi</c> با <c>setLOGINvalue</c>          → نشست برقرار
+///   ۶) LT643 فقط: <c>maintenance.cgi?Command=getSessinStok</c> → sess_stok (برای POSTها: هدر X-Stok)
 ///
-/// نکته‌ی امنیتیِ فریم‌ور: در این بیلد <c>RSA.encryptByDefaultKey</c> هویت است، پس رمز <b>متن ساده</b> می‌رود؛
-/// اگر پورت ۸۰ باشد در یادداشت هشدار می‌دهیم که ۴۴۳ بهتر است.
+/// نکته‌ی امنیتیِ فریم‌ور: در بیلد LT643 <c>RSA.encryptByDefaultKey</c> در js/enc.js هویت است، پس رمز
+/// <b>متن ساده</b> می‌رود؛ HA6400 هم همان جریان JS را دارد. اگر روزی لاگین با رمز درست رد شد (state=۴)،
+/// احتمالاً این بیلد RSA واقعی دارد — «کاوش مودم» صفحهٔ ورود و <c>js/enc.js</c> را ذخیره می‌کند تا بررسی شود.
 ///
 /// قفل حساب: بعد از ۳ تلاش ناموفق، مودم ۳ دقیقه قفل می‌کند. پس تلاش ورود را کش و محدود می‌کنیم
 /// (<see cref="LockoutCooldown"/> ثانیه صبر بعد از هر شکست).
@@ -83,13 +93,14 @@ public static partial class LocalNet
         {
             Timeout = TimeSpan.FromMilliseconds(Math.Max(800, timeoutMs))
         };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("NetSanj/1.5");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("NetSanj/1.6");
         http.DefaultRequestHeaders.Accept.ParseAdd("text/xml, text/html, */*");
         return http;
     }
 
     private static async Task<(bool ok, string body, int code, string err, string redirectTo)> SendAsync(
-        HttpClient http, HttpMethod method, string url, string? form, string stok, CancellationToken ct)
+        HttpClient http, HttpMethod method, string url, string? form, string stok, CancellationToken ct,
+        string referer = "", bool xhr = false)
     {
         try
         {
@@ -98,6 +109,12 @@ public static partial class LocalNet
                 req.Content = new StringContent(form, Encoding.UTF8, "application/x-www-form-urlencoded");
             if (!string.IsNullOrEmpty(stok))
                 req.Headers.TryAddWithoutValidation("X-Stok", stok);
+            // فریم‌ور HA6400 درخواست‌های بدون Referer را با صفحهٔ ورود جواب می‌دهد (رفتار catch-all)؛
+            // پس مثل مرورگرِ خود مودم، Referer و نشان XHR هم می‌فرستیم.
+            if (!string.IsNullOrEmpty(referer))
+                req.Headers.TryAddWithoutValidation("Referer", referer);
+            if (xhr)
+                req.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
 
             using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct);
             string body = await resp.Content.ReadAsStringAsync(ct);
@@ -169,6 +186,23 @@ public static partial class LocalNet
             "<script[^>]+src=[\"']([^\"']+)[\"']", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
             .Select(m => m.Groups[1].Value).Take(12)));
         matches_reset(notes, page.body);
+
+        // فایل‌های JS جریان ورود را هم ذخیره کن — برای فهمیدن رمزنگاری rand_PWD (RSA واقعی یا متن ساده)
+        var savedJs = new List<string>();
+        foreach (var src_ in new[] { "js/enc.js", "js/ajaxbasic.js", "js/cpe_api/cpe_api.js" })
+        {
+            if (!page.body.Contains(src_, StringComparison.OrdinalIgnoreCase)) continue;
+            var js = await SendAsync(http, HttpMethod.Get, b + "/" + src_, null, "", ct);
+            if (js.ok && js.body.Length > 8)
+            {
+                string name = "modem-" + System.IO.Path.GetFileName(src_).Replace(".js", "") + ".js";
+                await System.IO.File.WriteAllTextAsync(System.IO.Path.Combine(dir, name), js.body, ct);
+                savedJs.Add(name);
+            }
+        }
+        if (savedJs.Count > 0)
+            notes.AppendLine("saved-js: " + string.Join(", ", savedJs));
+
         await System.IO.File.WriteAllTextAsync(file + ".txt", notes.ToString(), ct);
         return file;
     }
@@ -265,93 +299,143 @@ public static partial class LocalNet
     {
         string scheme = useHttps ? "https" : "http";
         string b = $"{scheme}://{host}:{port}";
-        using var http = NewClient(new CookieContainer(), 2200);
+        HttpClient http = NewClient(new CookieContainer(), 2200);
+        HttpClient? toDispose = http;
 
-        // ── اول ورود: وب‌سرور این فریم‌ور catch-all است؛ بدون نشست هر آدرسی همان صفحهٔ ورود است ──
-        bool loggedIn = false;
-        if (user.Length > 0 && pass.Length > 0)
+        try
         {
-            var login = await HtmlLoginAsync(http, b, user, pass, 2200, ct);
-            loggedIn = login.ok;
-            diag.Add(loggedIn, "ورود به پنل", login.note);
-            if (!loggedIn)
-                diag.Add(false, "بدون ورود، کاوش معنی ندارد",
-                    "این وب‌سرور هر آدرسی را به صفحهٔ ورود برمی‌گرداند (catch-all) — اول باید ورود موفق شود");
+            // ── اول ورود: وب‌سرور این فریم‌ورها catch-all است؛ بدون نشست هر آدرسی همان صفحهٔ ورود است ──
+            // صفحهٔ خانه را می‌خوانیم تا اگر فریم‌ور خانوادهٔ MCI بود (getLoginStok + rand_PWD)،
+            // به‌جای حدسِ فرم HTML، جریان واقعی login.cgi را اجرا کنیم — فرمِ این صفحه با JS کار می‌کند و <form> ندارد.
+            var home = await SendAsync(http, HttpMethod.Get, b + "/", null, "", ct);
+            if (!home.ok)
+            {
+                // شاید scheme/پورت ناسازگار است (مثلاً https روی پورت ۸۰) — پروتکل دیگر را هم امتحان کن
+                string alt = useHttps ? "http" : "https";
+                var altHome = await SendAsync(http, HttpMethod.Get, $"{alt}://{host}:{port}/", null, "", ct);
+                if (altHome.ok)
+                {
+                    useHttps = !useHttps;
+                    b = $"{alt}://{host}:{port}";
+                    home = altHome;
+                }
+            }
+            bool mciFamily = home.ok && LooksLikeMciFamilyLogin(home.body);
+            if (mciFamily)
+                diag.Add(true, "صفحهٔ ورود = فریم‌ور خانوادهٔ MCI", "ورود با جریان login.cgi انجام می‌شود");
+
+            bool loggedIn = false;
+            if (user.Length == 0 || pass.Length == 0)
+            {
+                diag.Add(false, "بدون نام کاربری/رمز",
+                    mciFamily
+                        ? "همه‌ی APIهای این مودم پشت ورود است — نام کاربری و رمز پنل را در تنظیمات بگذارید و کاوش را دوباره بزنید"
+                        : "کاوش بدون ورود فقط همان صفحهٔ ورود را برمی‌گرداند");
+            }
+            else if (mciFamily)
+            {
+                ResetMci();
+                var ctx = await AcquireAsync(host, port, user, pass, 2500, ct, b, diag);
+                if (ctx != null)
+                {
+                    loggedIn = true;
+                    toDispose.Dispose();
+                    toDispose = null;
+                    http = ctx.Http;        // ادامهٔ کاوش با نشست واقعی مودم
+                    b = ctx.Base;
+                }
+                // اگر لاگین نشد، AcquireAsync خودش دلیل گام‌به‌گام را نوشته است
+            }
+
+            if (!loggedIn && user.Length > 0 && pass.Length > 0)
+            {
+                var login = await HtmlLoginAsync(http, b, user, pass, 2200, ct);
+                loggedIn = login.ok;
+                diag.Add(loggedIn, "ورود به پنل", login.note);
+                if (!loggedIn && !mciFamily)
+                    diag.Add(false, "بدون ورود، کاوش معنی ندارد",
+                        "این وب‌سرور هر آدرسی را به صفحهٔ ورود برمی‌گرداند (catch-all) — اول باید ورود موفق شود");
+            }
+
+            (string path, string label)[] paths =
+            {
+                ("/cgi-bin/wirelessstatus.cgi?Command=GetWireless", "wirelessstatus (MCI)"),
+                ("/cgi-bin/topicons.cgi?Command=getTopIcons", "topicons (MCI)"),
+                ("/cgi-bin/login.cgi?Command=getLoginStok", "login MCI"),
+                ("/cgi-bin/systeminfo.cgi?Command=GetSetting", "systeminfo (MCI)"),
+                ("/cgi-bin/pdn_info.cgi?Command=getPDNInfo", "pdn_info (MCI/HA6400)"),
+                ("/cgi-bin/dhcpcliinfo.cgi?Command=getDhcpList", "دستگاه‌های متصل (HA6400)"),
+                ("/cgi-bin/throughput.cgi?Command=getThroughput", "throughput (MCI)"),
+                ("/cgi-bin/common.cgi?Command=GetLoginState", "common GetLoginState"),
+                ("/goform/goform_get_cmd_process?cmd=Z5g_RSRP,Z5g_SINR,network_type", "ZTE goform"),
+                ("/api/device/signal", "Huawei API"),
+                ("/api/monitoring/status", "Huawei status"),
+                ("/api/device/information", "Huawei info"),
+                ("/cgi-bin/luci/api/modem/status", "OpenWrt LuCI"),
+                ("/cgi-bin/status.cgi?Command=getLocalNetworkStatusASP", "status.cgi (MCI-like)"),
+                ("/status.html", "صفحهٔ status"),
+                ("/html/status.html", "صفحهٔ html/status"),
+                ("/cgi-bin/home", "cgi-bin/home"),
+                ("/cgi.html", "cgi.html"),
+                ("/index.html", "index"),
+                ("/login.html", "login.html"),
+                ("/", "صفحهٔ خانه"),
+                ("/getcfgadv", "getcfgadv (رایج در این فریم‌ورها)"),
+                ("/goform/getStatus", "goform/getStatus"),
+                ("/goform/getWanStatus", "goform/getWanStatus"),
+            };
+
+            int hits = 0;
+            int stars = 0;
+            int sameAsHome = 0;
+            string homeBody = "";
+            var starPaths = new List<string>();
+
+            foreach (var (path, label) in paths)
+            {
+                if (ct.IsCancellationRequested) break;
+                var r = await SendAsync(http, HttpMethod.Get, b + path, null, "", ct);
+                if (!r.ok)
+                    continue;                      // بی‌پاسخ‌ها را گزارش نمی‌کنیم تا لاگ شلوغ نشود
+                if (r.code >= 400 && r.code is not (401 or 403))
+                    continue;
+
+                // تشخیص «همان صفحهٔ ورودِ قبلی» — این فریم‌ور catch-all است
+                bool isLogin = LooksLikeHtmlLogin(r.body);
+                if (path == "/") homeBody = r.body;
+                else if (homeBody.Length > 0 && r.body.Length == homeBody.Length && isLogin) sameAsHome++;
+
+                hits++;
+                string verdict = isLogin ? "صفحهٔ ورود"
+                    : MciHasSignalData(r.body) ? "داده دارد ★"
+                    : r.code is 401 or 403 ? "نیاز به ورود"
+                    : "پاسخ داد";
+
+                bool star = !isLogin && r.code == 200 && verdict.Contains("★");
+                if (star) { stars++; starPaths.Add(path); }
+
+                diag.Add(star, label + "  " + path,
+                    $"HTTP {r.code} · {Describe(r.body)} · {verdict}");
+            }
+
+            // گزارشِ صادقانه: اگر همه چیز همان صفحهٔ ورود بود، نگو «۲۰ مسیر پاسخ داد»
+            if (stars == 0 && hits > 0 && sameAsHome >= Math.Max(3, hits - 2))
+                diag.Add(false, "همهٔ مسیرها = همان صفحهٔ ورود",
+                    "این وب‌سرور catch-all است و ورود موفق نشد؛ کاوش بدون نشست بی‌معنی است");
+            else if (stars > 0)
+                diag.Add(true, "مسیرهای دارای داده‌ی سیگنال:",
+                    string.Join("  ·  ", starPaths.Take(6)));
+            else if (hits == 0)
+                diag.Add(false, "هیچ endpoint شناخته‌شده‌ای جواب نداد",
+                    "فریم‌ور ناشناخته است؛ اگر پنل مودم را در مرورگر باز کردید، آدرس صفحهٔ وضعیت را بفرستید تا پشتیبانی اضافه شود");
+            else
+                diag.Add(true, "کاوش تمام شد", $"{hits} مسیر پاسخ داد، هیچ‌کدام داده‌ی سیگنال نداشت");
         }
-        else
+        finally
         {
-            diag.Add(false, "بدون نام کاربری/رمز", "کاوش بدون ورود فقط همان صفحهٔ ورود را برمی‌گرداند");
+            // نشستِ لاگین‌شده (ctx.Http) مال کش درایور است و نباید بسته شود؛ فقط کلاینت‌های موقت
+            toDispose?.Dispose();
         }
-
-        (string path, string label)[] paths =
-        {
-            ("/cgi-bin/topicons.cgi?Command=getTopIcons", "topicons (MCI)"),
-            ("/cgi-bin/wirelessstatus.cgi?Command=GetWireless", "wirelessstatus (MCI)"),
-            ("/cgi-bin/login.cgi?Command=getLoginStok", "login MCI"),
-            ("/cgi-bin/systeminfo.cgi?Command=GetSetting", "systeminfo (MCI)"),
-            ("/goform/goform_get_cmd_process?cmd=Z5g_RSRP,Z5g_SINR,network_type", "ZTE goform"),
-            ("/api/device/signal", "Huawei API"),
-            ("/api/monitoring/status", "Huawei status"),
-            ("/api/device/information", "Huawei info"),
-            ("/cgi-bin/luci/api/modem/status", "OpenWrt LuCI"),
-            ("/cgi-bin/status.cgi?Command=getLocalNetworkStatusASP", "status.cgi (MCI-like)"),
-            ("/status.html", "صفحهٔ status"),
-            ("/html/status.html", "صفحهٔ html/status"),
-            ("/cgi-bin/home", "cgi-bin/home"),
-            ("/cgi.html", "cgi.html"),
-            ("/index.html", "index"),
-            ("/login.html", "login.html"),
-            ("/", "صفحهٔ خانه"),
-            ("/getcfgadv", "getcfgadv (رایج در این فریم‌ورها)"),
-            ("/goform/getStatus", "goform/getStatus"),
-            ("/goform/getWanStatus", "goform/getWanStatus"),
-        };
-
-        int hits = 0;
-        int stars = 0;
-        int sameAsHome = 0;
-        string homeBody = "";
-        var starPaths = new List<string>();
-
-        foreach (var (path, label) in paths)
-        {
-            if (ct.IsCancellationRequested) break;
-            var r = await SendAsync(http, HttpMethod.Get, b + path, null, "", ct);
-            if (!r.ok)
-                continue;                      // بی‌پاسخ‌ها را گزارش نمی‌کنیم تا لاگ شلوغ نشود
-            if (r.code >= 400 && r.code is not (401 or 403))
-                continue;
-
-            // تشخیص «همان صفحهٔ ورودِ قبلی» — این فریم‌ور catch-all است
-            bool isLogin = LooksLikeHtmlLogin(r.body);
-            if (path == "/") homeBody = r.body;
-            else if (homeBody.Length > 0 && r.body.Length == homeBody.Length && isLogin) sameAsHome++;
-
-            hits++;
-            string verdict = isLogin ? "صفحهٔ ورود"
-                : MciHasSignalData(r.body) ? "داده دارد ★"
-                : r.code is 401 or 403 ? "نیاز به ورود"
-                : "پاسخ داد";
-
-            bool star = !isLogin && r.code == 200 && verdict.Contains("★");
-            if (star) { stars++; starPaths.Add(path); }
-
-            diag.Add(star, label + "  " + path,
-                $"HTTP {r.code} · {Describe(r.body)} · {verdict}");
-        }
-
-        // گزارشِ صادقانه: اگر همه چیز همان صفحهٔ ورود بود، نگو «۲۰ مسیر پاسخ داد»
-        if (stars == 0 && hits > 0 && sameAsHome >= Math.Max(3, hits - 2))
-            diag.Add(false, "همهٔ مسیرها = همان صفحهٔ ورود",
-                "این وب‌سرور catch-all است و ورود موفق نشد؛ کاوش بدون نشست بی‌معنی است");
-        else if (stars > 0)
-            diag.Add(true, "مسیرهای دارای داده‌ی سیگنال:",
-                string.Join("  ·  ", starPaths.Take(6)));
-        else if (hits == 0)
-            diag.Add(false, "هیچ endpoint شناخته‌شده‌ای جواب نداد",
-                "فریم‌ور ناشناخته است؛ اگر پنل مودم را در مرورگر باز کردید، آدرس صفحهٔ وضعیت را بفرستید تا پشتیبانی اضافه شود");
-        else
-            diag.Add(true, "کاوش تمام شد", $"{hits} مسیر پاسخ داد، هیچ‌کدام داده‌ی سیگنال نداشت");
     }
 
     /// <summary>آیا این پاسخ نشانهٔ داده‌ی رادیویی دارد؟ (RSRP/SINR/سطح سیگنال)</summary>
@@ -377,6 +461,23 @@ public static partial class LocalNet
         System.Text.RegularExpressions.Regex.IsMatch(html,
             @"(?i)type\s*=\s*[\""']?password|name\s*=\s*[\""']?(rand_PWD|password|pwd)|<form[^>]+login",
             System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromMilliseconds(250));
+
+    /// <summary>
+    /// انگشت‌نگاری فریم‌ور خانوادهٔ MCI (LT643 / HA6400): صفحهٔ ورودش فرم HTML ندارد؛
+    /// ورود را با JS انجام می‌دهد — <c>getLoginStok</c> + فیلد <c>rand_PWD</c> (+ عنوان «4G LTE WiFi Router»).
+    /// اگر این true باشد، کاوش و درایور به‌جای حدس فرم، جریان login.cgi را اجرا می‌کنند.
+    /// </summary>
+    public static bool LooksLikeMciFamilyLogin(string html)
+    {
+        if (string.IsNullOrEmpty(html)) return false;
+        bool jsLogin = html.Contains("getLoginStok", StringComparison.OrdinalIgnoreCase)
+                    && html.Contains("rand_PWD", StringComparison.OrdinalIgnoreCase);
+        if (!jsLogin) return false;
+        return html.Contains("4G LTE WiFi Router", StringComparison.OrdinalIgnoreCase)
+            || html.Contains("cpe_api", StringComparison.OrdinalIgnoreCase)
+            || html.Contains("enc.js", StringComparison.OrdinalIgnoreCase)
+            || html.Contains("input_URN", StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>
     /// حدس نشانه‌ی مودم از عنوان صفحه (وقتی لاگین لازم است و نمی‌توانیم داخل را ببینیم).
@@ -569,11 +670,20 @@ public static partial class LocalNet
         if (sccRsrp.Length > 0)
             stats.Scc = "CA: PCI " + (sccPci.Length > 0 ? sccPci : "?") + " · RSRP " + sccRsrp;
 
+        // HA6400 پهنای باند را کیلوهرتز می‌دهد (20000 = 20 MHz)؛ LT643 مگاهرتز. هر دو را به MHz می‌رسانیم.
+        if (!double.IsNaN(bw))
+            while (bw > 100) bw /= 1000;
+
         var extra = new List<string>();
         if (!double.IsNaN(freq) && freq > 0) extra.Add($"DL {freq:0.#} MHz");
         if (!double.IsNaN(bw) && bw > 0) extra.Add($"{bw:0.#} MHz BW");
         if (!double.IsNaN(cqi) && cqi > 0) extra.Add($"CQI {cqi:0}");
         if (!double.IsNaN(cinr) && cinr != 0) extra.Add($"CINR {cinr:0.#}");
+        double pci = MciNum(MciValue(xml, "interpci", "pci"));
+        double earfcn = MciNum(MciValue(xml, "interEARFCN", "earfcn"));
+        if (!double.IsNaN(pci) && pci >= 0) extra.Add($"PCI {pci:0}");
+        if (!double.IsNaN(earfcn) && earfcn > 0) extra.Add($"EARFCN {earfcn:0}");
+        if (MciValue(xml, "Status_Roam").Equals("YES", StringComparison.OrdinalIgnoreCase)) extra.Add("رومینگ");
         stats.RadioExtra = string.Join(" · ", extra);
 
         string ue = MciValue(xml, "ue_state");
@@ -682,6 +792,27 @@ public static partial class LocalNet
         if (dns.Length > 0) stats.Dns = dns;
     }
 
+    /// <summary>
+    /// <c>dhcpcliinfo.cgi?Command=getDhcpList</c> — هر <c>&lt;clilist&gt;</c> یک کلاینت متصل است (HA6400).
+    /// </summary>
+    public static void ParseMciDhcpList(string xml, ModemStats stats)
+    {
+        if (string.IsNullOrEmpty(xml)) return;
+        try
+        {
+            var doc = XDocument.Parse(xml, LoadOptions.None);
+            int n = doc.Descendants().Count(e =>
+                string.Equals(e.Name.LocalName, "clilist", StringComparison.OrdinalIgnoreCase));
+            if (n > 0 && n <= 253) stats.ConnectedDevices = n;
+        }
+        catch
+        {
+            int n = System.Text.RegularExpressions.Regex.Matches(
+                xml, @"<clilist[\s>]", System.Text.RegularExpressions.RegexOptions.IgnoreCase).Count;
+            if (n > 0 && n <= 253) stats.ConnectedDevices = n;
+        }
+    }
+
     // ─────────────────────────── نشست و لاگین ───────────────────────────
 
     private static async Task<MciContext?> AcquireAsync(
@@ -710,16 +841,36 @@ public static partial class LocalNet
             ? $"http://{host}:{port}"
             : $"https://{host}:443";
 
+        // ۰) مثل مرورگرِ خود مودم: اول صفحهٔ ورود باز می‌شود (کوکی اولیه می‌نشیند) و getLoginInit خوانده می‌شود.
+        //    HA6400 به درخواست‌های CGI بدون Referer با همان صفحهٔ ورود جواب می‌دهد — پس هدرها را مثل مرورگر می‌فرستیم.
+        string loginReferer = baseUrl + "/Login.html";
+        var entry = await SendAsync(http, HttpMethod.Get, baseUrl + "/", null, "", ct, referer: baseUrl + "/");
+        diag?.Add(entry.ok, "باز کردن صفحهٔ ورود",
+            entry.ok ? $"HTTP {entry.code} · {Describe(entry.body)}" : "بدون پاسخ (" + entry.err + ")");
+
+        var init = await SendAsync(http, HttpMethod.Get,
+            $"{baseUrl}/cgi-bin/login.cgi?Command=getLoginInit", null, "", ct, referer: loginReferer, xhr: true);
+        string lockState = MciValue(init.body, "lock_state");
+        if (lockState == "1")
+        {
+            // صفحهٔ ورود خودش می‌گوید: «۳ تلاش ناموفق — ۳ دقیقه بعد دوباره»
+            http.Dispose();
+            lock (MciLock) { _mciLastNote = "مودم به‌خاطر تلاش‌های ناموفق قبلی قفل است؛ چند دقیقه بعد دوباره تلاش می‌کنیم"; }
+            diag?.Add(false, "login.cgi?Command=getLoginInit", "مودم قفل است — تلاش دیگر فقط قفل را طولانی‌تر می‌کند");
+            return null;
+        }
+
         // ۱) توکن لاگین
         var stokRes = await SendAsync(http, HttpMethod.Get,
-            $"{baseUrl}/cgi-bin/login.cgi?Command=getLoginStok", null, "", ct);
+            $"{baseUrl}/cgi-bin/login.cgi?Command=getLoginStok", null, "", ct, referer: loginReferer, xhr: true);
         string loginStok = MciValue(stokRes.body, "login_stok");
         if (!stokRes.ok || loginStok.Length == 0)
         {
             // شاید پورت/پروتکل دیگری باز است
             baseUrl = altBase;
+            loginReferer = baseUrl + "/Login.html";
             stokRes = await SendAsync(http, HttpMethod.Get,
-                $"{baseUrl}/cgi-bin/login.cgi?Command=getLoginStok", null, "", ct);
+                $"{baseUrl}/cgi-bin/login.cgi?Command=getLoginStok", null, "", ct, referer: loginReferer, xhr: true);
             loginStok = MciValue(stokRes.body, "login_stok");
         }
         if (!stokRes.ok || !stokRes.body.Contains("login_stok", StringComparison.OrdinalIgnoreCase))
@@ -734,20 +885,36 @@ public static partial class LocalNet
             _mciLastNote = "این مودم توکن لاگین MCI نمی‌دهد؛ رابط وبش نسخه‌ی دیگری است";
             return null;
         }
+        diag?.Add(true, "login.cgi?Command=getLoginStok", "توکن لاگین گرفته شد");
 
-        string form = "Command=setUserCheck&input_URN=" + Uri.EscapeDataString(user) +
-                      "&rand_PWD=" + Uri.EscapeDataString(pass);
-        var check = await SendAsync(http, HttpMethod.Post, $"{baseUrl}/cgi-bin/login.cgi", form, loginStok, ct);
+        string FormWith(string cmd) =>
+            "Command=" + cmd + "&input_URN=" + Uri.EscapeDataString(user) +
+            "&rand_PWD=" + Uri.EscapeDataString(pass);   // در این خانوادهٔ فریم‌ور رمز متن ساده می‌رود (encryptByDefaultKey هویت است)
+
+        var check = await SendAsync(http, HttpMethod.Post, $"{baseUrl}/cgi-bin/login.cgi",
+            FormWith("setUserCheck"), loginStok, ct, referer: loginReferer, xhr: true);
         string state = MciValue(check.body, "state");
+
+        if (state == "2")
+        {
+            // کاربر دیگری وارد است — همان کاری که دکمهٔ «Yes» پنل می‌کند: logoutAllusers و ادامه
+            diag?.Add(true, "کاربر دیگری وارد است", "با logoutAllusers خارجش می‌کنیم (مثل دکمهٔ تأیید پنل)");
+            await SendAsync(http, HttpMethod.Post, $"{baseUrl}/cgi-bin/login.cgi",
+                FormWith("logoutAllusers"), loginStok, ct, referer: loginReferer, xhr: true);
+            await Task.Delay(1200, ct);   // پنل بعد از این مرحله حدود ۲ ثانیه صبر می‌کند
+            check = await SendAsync(http, HttpMethod.Post, $"{baseUrl}/cgi-bin/login.cgi",
+                FormWith("setUserCheck"), loginStok, ct, referer: loginReferer, xhr: true);
+            state = MciValue(check.body, "state");
+        }
 
         // state: 1=OK، 2=کاربر دیگری وارد شده، 3=ادمین وارد است، 4=رمز اشتباه
         if (state is not ("1" or "2" or "3"))
         {
             string why = state switch
             {
-                "2" => "کاربر دیگری از صفحه‌ی مودم استفاده می‌کند",
+                "2" => "کاربر دیگری از صفحه‌ی مودم استفاده می‌کند و خروجش نپذیرفته شد",
                 "3" => "یک ادمین از قبل وارد شده است",
-                "4" => "رمز مودم اشتباه است",
+                "4" => "رمز مودم اشتباه است (مودم بعد از ۳ تلاش ناموفق، ۳ دقیقه قفل می‌شود)",
                 _ => "ورود ناموفق بود"
             };
             http.Dispose();
@@ -762,8 +929,7 @@ public static partial class LocalNet
         }
 
         var login = await SendAsync(http, HttpMethod.Post, $"{baseUrl}/cgi-bin/login.cgi",
-            "Command=setLOGINvalue&input_URN=" + Uri.EscapeDataString(user) +
-            "&rand_PWD=" + Uri.EscapeDataString(pass), loginStok, ct);
+            FormWith("setLOGINvalue"), loginStok, ct, referer: loginReferer, xhr: true);
         string finalState = MciValue(login.body, "state");
         if (finalState.Length > 0 && finalState != "1")
         {
@@ -778,12 +944,13 @@ public static partial class LocalNet
             return null;
         }
 
-        // ۴) توکن نشست برای POSTها
+        // ۴) توکن نشست برای POSTها (LT643) — HA6400 این endpoint را ندارد؛ خطا مهم نیست و GETها هم X-Stok نمی‌خواهند
         var sess = await SendAsync(http, HttpMethod.Get,
-            $"{baseUrl}/cgi-bin/maintenance.cgi?Command=getSessinStok", null, "", ct);
+            $"{baseUrl}/cgi-bin/maintenance.cgi?Command=getSessinStok", null, "", ct,
+            referer: baseUrl + "/overview.html");
         string sessStok = MciValue(sess.body, "sess_stok");
 
-        diag?.Add(true, "setLOGINvalue", "لاگین پذیرفته شد");
+        diag?.Add(true, "setLOGINvalue", "لاگین پذیرفته شد" + (sessStok.Length > 0 ? " · توکن نشست هم آمد" : ""));
 
         ctx = new MciContext
         {
@@ -870,11 +1037,19 @@ public static partial class LocalNet
                           || LooksLikeHtmlLogin(top.body);
             if (loginPage)
             {
+                bool family = LooksLikeMciFamilyLogin(top.body);
                 diag.Add(true, candidate, top.code is 401 or 403
                     ? $"زنده است؛ صفحه‌ی ورود (HTTP {top.code})"
-                    : $"زنده است؛ صفحه‌ی ورود دارد (HTTP {top.code}) — برای اطمینان، ورود را هم امتحان می‌کنیم");
+                    : $"زنده است؛ صفحه‌ی ورود دارد (HTTP {top.code})" +
+                      (family ? " — فریم‌ور خانوادهٔ MCI با ورود وب (همه‌ی APIها پشت لاگین است)" : " — برای اطمینان، ورود را هم امتحان می‌کنیم"));
                 workingBase = candidate;
                 vendorHint = VendorHint(top.body);
+                if (family)
+                {
+                    stats.MciDetected = true;      // دستگاه را شناختیم حتی قبل از لاگین
+                    diag.MciDetected = true;
+                    vendorHint = "MCI خانوادهٔ CGI (4G LTE WiFi Router)";
+                }
                 break;
             }
 
@@ -905,7 +1080,7 @@ public static partial class LocalNet
         else
         {
             // صفحه‌ی ورود گرفتیم؛ خودِ MCI را هنوز ندیده‌ایم ولی login.cgi را امتحان می‌کنیم
-            diag.Add(true, "topicons.cgi", "بدون ورود، داده نداد (طبیعی است) — سراغ login.cgi می‌رویم");
+            diag.Add(true, "topicons.cgi", "بدون ورود، داده نداد (طبیعی است) — سراغ جریان لاگین می‌رویم");
         }
 
         if (user.Length == 0 || pass.Length == 0)
@@ -935,11 +1110,14 @@ public static partial class LocalNet
         diag.Add(true, "ورود موفق", "توکن نشست دریافت شد");
 
         string b = ctx.Base;
-        var wireless = SendAsync(ctx.Http, HttpMethod.Get, $"{b}/cgi-bin/wirelessstatus.cgi?Command=GetWireless", null, "", ct);
-        var sysinfo = SendAsync(ctx.Http, HttpMethod.Get, $"{b}/cgi-bin/systeminfo.cgi?Command=GetSetting", null, "", ct);
-        var throughput = SendAsync(ctx.Http, HttpMethod.Get, $"{b}/cgi-bin/throughput.cgi?Command=getThroughput", null, "", ct);
-        var netstat = SendAsync(ctx.Http, HttpMethod.Get, $"{b}/cgi-bin/net_statistics.cgi?Command=getNetStat", null, "", ct);
-        await Task.WhenAll(wireless, sysinfo, throughput, netstat);
+        string pageRef = b + "/overview.html";   // مرورگر خود مودم هم Referer صفحهٔ وضعیت را می‌فرستد
+        var wireless = SendAsync(ctx.Http, HttpMethod.Get, $"{b}/cgi-bin/wirelessstatus.cgi?Command=GetWireless", null, "", ct, referer: pageRef);
+        var sysinfo = SendAsync(ctx.Http, HttpMethod.Get, $"{b}/cgi-bin/systeminfo.cgi?Command=GetSetting", null, "", ct, referer: pageRef);
+        var throughput = SendAsync(ctx.Http, HttpMethod.Get, $"{b}/cgi-bin/throughput.cgi?Command=getThroughput", null, "", ct, referer: pageRef);
+        var netstat = SendAsync(ctx.Http, HttpMethod.Get, $"{b}/cgi-bin/net_statistics.cgi?Command=getNetStat", null, "", ct, referer: pageRef);
+        var pdn = SendAsync(ctx.Http, HttpMethod.Get, $"{b}/cgi-bin/pdn_info.cgi?Command=getPDNInfo", null, "", ct, referer: pageRef);
+        var dhcp = SendAsync(ctx.Http, HttpMethod.Get, $"{b}/cgi-bin/dhcpcliinfo.cgi?Command=getDhcpList", null, "", ct, referer: pageRef);
+        await Task.WhenAll(wireless, sysinfo, throughput, netstat, pdn, dhcp);
 
         var w = await wireless;
         if (w.ok && LooksLikeMciXml(w.body, "wireless"))
@@ -952,20 +1130,55 @@ public static partial class LocalNet
         }
         else
         {
-            ResetMci();
-            diag.Add(false, "wirelessstatus.cgi", w.ok ? "پاسخ XML موردانتظار نبود" : "بدون پاسخ (" + w.err + ")");
+            ResetMci();   // نشست دیگر معتبر نیست (یا پاسخ عوض شده) — دورهٔ بعد دوباره لاگین می‌کنیم
+            if (w.ok && LooksLikeHtmlLogin(w.body))
+                diag.Add(false, "wirelessstatus.cgi", "پاسخ، صفحهٔ ورود بود — نشست منقضی/نپذیرفته شده است");
+            else
+                diag.Add(false, "wirelessstatus.cgi", w.ok ? "پاسخ XML موردانتظار نبود (" + Describe(w.body) + ")" : "بدون پاسخ (" + w.err + ")");
             stats.Note = "پاسخ وضعیت سیگنال از مودم نیامد";
         }
 
         var si = await sysinfo;
-        if (si.ok) { ParseMciSysInfo(si.body, stats); diag.Add(true, "systeminfo.cgi", stats.Model.Length > 0 ? stats.Model : "خوانده شد"); }
-        else diag.Add(false, "systeminfo.cgi", si.err);
+        if (si.ok && LooksLikeMciXml(si.body, "sysinfo"))
+        {
+            ParseMciSysInfo(si.body, stats);
+            if (stats.Model.Length > 0)
+            {
+                sig.Source = "MCI " + stats.Model + " API";
+                diag.Add(true, "systeminfo.cgi", stats.Model + " · فرم‌ور " + (stats.Firmware.Length > 0 ? stats.Firmware : "؟"));
+            }
+            else diag.Add(true, "systeminfo.cgi", "خوانده شد");
+        }
+        else diag.Add(false, "systeminfo.cgi", si.ok ? "پاسخ XML نبود (" + Describe(si.body) + ")" : si.err);
 
         var th = await throughput;
-        if (th.ok && !double.IsNaN(stats.DlRate)) diag.Add(true, "throughput.cgi", "سرعت لحظه‌ای خوانده شد");
+        if (th.ok && LooksLikeMciXml(th.body, "netratelist"))
+        {
+            ParseMciThroughput(th.body, stats);
+            if (!double.IsNaN(stats.DlRate))
+                diag.Add(true, "throughput.cgi", $"سرعت لحظه‌ای: DL {stats.DlRate / 1024:0} KB/s");
+        }
 
         var ns = await netstat;
-        if (ns.ok && !double.IsNaN(stats.MonthGb)) diag.Add(true, "net_statistics.cgi", $"مصرف ماه: {stats.MonthGb:0.##} GB");
+        if (ns.ok && LooksLikeMciXml(ns.body, "total_month_"))
+        {
+            ParseMciNetStat(ns.body, stats);   // ← قبلاً گرفته می‌شد ولی هرگز پارس نمی‌شد
+            if (!double.IsNaN(stats.MonthGb)) diag.Add(true, "net_statistics.cgi", $"مصرف ماه: {stats.MonthGb:0.##} GB");
+        }
+
+        var pd = await pdn;
+        if (pd.ok && LooksLikeMciXml(pd.body, "pdn_info"))
+        {
+            ParseMciPdn(pd.body, stats);
+            if (stats.WanIp.Length > 0) diag.Add(true, "pdn_info.cgi", "WAN: " + stats.WanIp);
+        }
+
+        var dh = await dhcp;
+        if (dh.ok && LooksLikeMciXml(dh.body, "clilist"))
+        {
+            ParseMciDhcpList(dh.body, stats);
+            if (stats.ConnectedDevices > 0) diag.Add(true, "dhcpcliinfo.cgi", stats.ConnectedDevices + " دستگاه متصل");
+        }
 
         if (stats.Scheme == "http" && pass.Length > 0)
             stats.SecurityNote = "رمز روی HTTP (پورت ۸۰) فرستاده شد؛ اگر مودم HTTPS دارد پورت ۴۴۳ را تنظیم کنید";
@@ -1013,12 +1226,18 @@ public static partial class LocalNet
         if (vendor.Length > 0)
             diag.Add(true, "احتمال سازنده", vendor +
                 (vendor.Contains("MCI")
-                    ? (looksLteRouter
-                        ? " — به‌نظر خودِ مودم ۴G/LTE است، ولی API استاندارد MCI را ندارد (فریم‌ور متفاوت)"
-                        : " — ولی CGI آن جواب نداد؛ شاید آدرس اشتباه است")
+                    ? (LooksLikeMciFamilyLogin(home.body)
+                        ? " — خودِ مودم ۴G خانوادهٔ MCI است؛ APIهایش پشت ورود هستند"
+                        : looksLteRouter
+                            ? " — به‌نظر خودِ مودم ۴G/LTE است، ولی API استاندارد MCI را ندارد (فریم‌ور متفاوت)"
+                            : " — ولی CGI آن جواب نداد؛ شاید آدرس اشتباه است")
                     : ""));
         else
             diag.Add(false, "سازنده ناشناخته", "هیچ نشانه‌ای از MCI/TP-Link/Huawei/ZTE… در صفحه نبود");
+
+        if (LooksLikeMciFamilyLogin(home.body))
+            diag.Add(true, "فریم‌ور خانوادهٔ MCI (ورود وب)",
+                "همه‌ی APIهای این فریم‌ور پشت لاگین است — نام کاربری/رمز را در تنظیمات بگذارید و «تست اتصال مودم» را بزنید؛ کاوش با رمز هم جریان لاگین را امتحان می‌کند");
 
         // آدرس‌های محتمل دیگر در همان /24
         string? gw = DetectAdapter("")?.GatewayIp is { Length: > 0 } g ? g
@@ -1057,8 +1276,10 @@ public static partial class LocalNet
         }
 
         if (found.Count == 0)
-            diag.Add(false, "هیچ MCI در آدرس‌های نزدیک پیدا نشد",
-                "اگر خودِ همین آدرس مودم است (عنوان «4G LTE WiFi Router»)، فریم‌ورش API MCI ندارد — دکمهٔ «کاوش مودم» را بزنید");
+            diag.Add(false, "هیچ MCI بدون رمز در آدرس‌های نزدیک پیدا نشد",
+                LooksLikeMciFamilyLogin(home.body)
+                    ? "خودِ همین آدرس مودم خانوادهٔ MCI است — رمز پنل را در تنظیمات بگذارید و «تست اتصال مودم» را بزنید"
+                    : "اگر خودِ همین آدرس مودم است (عنوان «4G LTE WiFi Router»)، فریم‌ورش API MCI ندارد — دکمهٔ «کاوش مودم» را بزنید");
     }
 
     /// <summary>
@@ -1085,7 +1306,7 @@ public static partial class LocalNet
             diag.Ok = diag.Lines.Any(l => l.Contains("★"));
             bool loginFailed = diag.Lines.Any(l => l.Contains("همان صفحهٔ ورود") || l.Contains("بدون ورود، کاوش معنی ندارد"));
             diag.Summary = diag.Ok
-                ? "مسیرهایی پیدا شد که داده‌ی سیگنال دارند (خطوط ★) — همین‌ها را برایم بفرستید"
+                ? "پیدا شد! endpointهای سیگنال جواب می‌دهند (خطوط ★) — حالا «تست اتصال مودم» را بزنید تا پایش شروع شود"
                 : loginFailed
                     ? "ورود به پنل انجام نشد، پس کاوش بی‌معنی است. رمز پنل مودم را در تنظیمات بگذارید و دوباره بزنید"
                     : "هیچ مسیری داده‌ی سیگنال نداد؛ اگر پنل مودم را در مرورگر باز کردید، آدرس صفحهٔ وضعیت را بفرستید";

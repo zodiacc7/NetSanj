@@ -85,6 +85,12 @@ internal static class Program
         await Test("MCI: صفحه‌ی ورود/303 و حدس سازنده", MciLoginPageDetection);
         await Test("MCI: توصیف پاسخ و تشخیص داده‌ی سیگنال در کاوش", MciDescribeAndSignalDetection);
         await Test("MCI: تشخیص وب‌سرور catch-all (همه = صفحهٔ ورود)", MciCatchAllDetection);
+        await Test("HA6400: پارس wirelessstatus واقعی (HAR) + پهنای‌باند کیلوهرتزی", Ha6400RadioParsing);
+        await Test("HA6400: انگشت‌نگاری صفحهٔ ورود (خانوادهٔ MCI)", Ha6400FamilyDetection);
+        await Test("HA6400: جریان کامل لاگین و خواندن (سرور شبیه‌ساز)", Ha6400EndToEnd);
+        await Test("HA6400: state=2 → logoutAllusers و ادامه", Ha6400StateTwoLogout);
+        await Test("HA6400: رمز غلط → state=4 با پیام روشن (قفل هرگز بی‌صدا نیست)", Ha6400WrongPassword);
+        await Test("HA6400: کاوش با رمز → endpointهای سیگنال ★", Ha6400ProbeWithCreds);
 
         Console.WriteLine("──────────────────────────────────────────────");
         TestKit.WriteReport(_report);
@@ -1189,6 +1195,391 @@ internal static class Program
         // پورت بسته → ناموفق
         var dead = await LocalNet.ProbePageAsync("127.0.0.1", 1, 800);
         Assert(!dead.ok, "closed port must fail");
+    }
+
+    // ───────────── HA6400 («4G LTE WiFi Router» — MCI خانوادهٔ CGI با ورود وب) ─────────────
+    // داده‌ی XMLها از HAR واقعیِ یک نشست لاگین‌شده آمده، نه حدس: entityهای HTML (&#45; &#47; &#32;)،
+    // مقادیر اسلش‌دار چهارآنتنه، پهنای‌باند کیلوهرتزی و endpointهای pdn_info/dhcpcliinfo همان هستند که مودم می‌دهد.
+
+    /// <summary>
+    /// شبیه‌ساز وب‌سرور HA6400 بر اساس صفحهٔ ورود واقعی + HAR واقعی:
+    ///   • catch-all: هر مسیرِ ناشناخته یا بدون کوکی نشست → همان صفحهٔ ورود (HTTP 200)
+    ///   • جریان لاگین: getLoginStok → setUserCheck → (state=2؟ logoutAllusers) → setLOGINvalue (+Set-Cookie session_id)
+    ///   • net_statistics ندارد (در HAR هم نبود) → باید بی‌خیالش شود و بقیه را بخواند.
+    /// </summary>
+    private sealed class MciSimServer : IAsyncDisposable
+    {
+        public int Port { get; }
+        public readonly List<string> Log = new();
+        public bool WrongPassword;      // setUserCheck → state 4
+        public int StateTwoTimes;       // این‌ تعداد اولین setUserCheck → state 2 (کاربر دیگر وارد است)
+        private int _stateTwoSeen;
+        private readonly TcpListener _listener;
+        private readonly CancellationTokenSource _cts = new();
+
+        private const string User = "admin";
+        private const string Pass = "secretpass";
+        private const string Session = "0b09a9949840ad770ade910ee6a6c2773fcfe0ef";
+
+        public MciSimServer()
+        {
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _ = Task.Run(AcceptLoop);
+        }
+
+        private async Task AcceptLoop()
+        {
+            while (!_cts.IsCancellationRequested)
+            {
+                TcpClient c;
+                try { c = await _listener.AcceptTcpClientAsync(_cts.Token); }
+                catch { break; }
+                _ = Task.Run(() => Serve(c));
+            }
+        }
+
+        private async Task Serve(TcpClient client)
+        {
+            using (client)
+            {
+                try
+                {
+                    var s = client.GetStream();
+                    string head = await ReadHead(s);
+                    if (head.Length == 0) return;
+                    int len = ContentLength(head);
+                    string body = len > 0 ? Encoding.UTF8.GetString(await ReadExact(s, len)) : "";
+                    var parts = head.Split("\r\n")[0].Split(' ');
+                    string method = parts.Length > 0 ? parts[0] : "GET";
+                    string path = parts.Length > 1 ? parts[1] : "/";
+                    await s.WriteAsync(Route(method, path, body, head), _cts.Token);
+                    // Connection: close — هر درخواست اتصال تازه‌اش را می‌سازد
+                }
+                catch { /* تست‌ها خودشان assert می‌کنند */ }
+            }
+        }
+
+        private byte[] Route(string method, string path, string body, string head)
+        {
+            lock (Log) Log.Add(method + " " + path + (body.Length > 0 ? "  body=" + body : ""));
+            bool hasSession = head.Contains("session_id=" + Session, StringComparison.OrdinalIgnoreCase);
+
+            if (method == "GET" && path.Contains("login.cgi", StringComparison.Ordinal))
+            {
+                if (path.Contains("Command=getLoginStok", StringComparison.Ordinal))
+                    return Xml("<xml><login_stok>STOK123456</login_stok></xml>");
+                if (path.Contains("Command=getLoginInit", StringComparison.Ordinal))
+                    return Xml("<xml><getLoginInit><retry_count>0</retry_count><lock_state>0</lock_state>" +
+                               "<web_mode>1</web_mode><account_modify>0</account_modify></getLoginInit></xml>");
+                return LoginPage();
+            }
+            if (method == "POST" && path.Contains("login.cgi", StringComparison.Ordinal))
+            {
+                bool credsOk = body.Contains("input_URN=" + User, StringComparison.Ordinal)
+                            && body.Contains("rand_PWD=" + Pass, StringComparison.Ordinal);
+                if (body.Contains("Command=setUserCheck", StringComparison.Ordinal))
+                {
+                    if (!credsOk || WrongPassword) return Xml("<xml><usercheck><state>4</state></usercheck></xml>");
+                    if (StateTwoTimes > _stateTwoSeen)
+                    {
+                        _stateTwoSeen++;
+                        return Xml("<xml><usercheck><state>2</state></usercheck></xml>");
+                    }
+                    return Xml("<xml><usercheck><state>1</state></usercheck></xml>");
+                }
+                if (body.Contains("Command=logoutAllusers", StringComparison.Ordinal))
+                    return Xml("<xml><logout><state>1</state></logout></xml>");
+                if (body.Contains("Command=setLOGINvalue", StringComparison.Ordinal))
+                {
+                    if (!credsOk || WrongPassword) return Xml("<xml><login><state>4</state></login></xml>");
+                    return Resp("<xml><login><state>1</state><retry_count>0</retry_count>" +
+                                "<PinData>3</PinData><cpe_update>0</cpe_update></login></xml>",
+                                extra: "Set-Cookie: session_id=" + Session + "; Path=/");
+                }
+                return LoginPage();
+            }
+            if (path.Contains("maintenance.cgi", StringComparison.Ordinal))
+                return LoginPage();   // HA6400 این endpoint را ندارد — درایور باید بی‌خیالش شود
+
+            if (!hasSession) return LoginPage();   // catch-all: بدون نشست، همه‌چیز = صفحهٔ ورود
+
+            if (method == "GET")
+            {
+                if (path.Contains("wirelessstatus.cgi", StringComparison.Ordinal)) return Xml(WirelessXml);
+                if (path.Contains("systeminfo.cgi", StringComparison.Ordinal)) return Xml(SysInfoXml);
+                if (path.Contains("throughput.cgi", StringComparison.Ordinal)) return Xml(ThroughputXml);
+                if (path.Contains("pdn_info.cgi", StringComparison.Ordinal)) return Xml(PdnXml);
+                if (path.Contains("dhcpcliinfo.cgi", StringComparison.Ordinal)) return Xml(DhcpXml);
+                // net_statistics.cgi عمداً پیاده نشده — مثل مودم واقعی به catch-all می‌افتد
+            }
+            return LoginPage();
+        }
+
+        // صفحهٔ ورود واقعی (نسخهٔ خلاصه‌شده اما با همهٔ نشانه‌ها: عنوان، اسکریپت‌ها، فیلدها، JS لاگین)
+        public const string LoginPageHtml =
+            "<html><head><meta name=\"page\" content=\"Login\" /><meta name=\"stok\" content=\"\" />" +
+            "<title>4G LTE WiFi Router</title>" +
+            "<script src=\"js/jquery-1.11.2.min.js\"></script><script src=\"js/ajaxbasic.js\"></script>" +
+            "<script src=\"js/cpe_api/cpe_basic.js\"></script><script src=\"js/cpe_api/cpe_api.js\"></script>" +
+            "<script src=\"js/enc.js\"></script></head><body>" +
+            "<input type=\"text\" id=\"input_URN\" placeholder=\"Username\">" +
+            "<input type=\"password\" id=\"input_PWD\" autocomplete=\"off\" placeholder=\"Password\">" +
+            "<img src=\"./img/mci-login.png\" style=\"width: 100px;\">" +
+            "<script>var pswd; function getLoginStok(){ XHRGet(getLoginStokHandle, \"./cgi-bin/login.cgi?Command=getLoginStok\", true); }" +
+            "function UserCheckSetting(){ var ispost=1; var newpswd=RSA.encryptByDefaultKey(pswd, ispost);" +
+            "var param='Command=setUserCheck&input_URN='+username+'&rand_PWD='+newpswd;" +
+            "XHRPost(UserCheckSettingHandle, \"./cgi-bin/login.cgi\",param,true); }</script>" +
+            "</body></html>";
+
+        // از HAR واقعی — با entityهای خود مودم
+        public const string WirelessXml =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<xml>\n<wireless>\n" +
+            "<interPLMN>43235</interPLMN>\n<ue_state>Connected</ue_state>\n" +
+            "<interFrequency>2120.0</interFrequency>\n<interULFrequency>1930.0</interULFrequency>\n" +
+            "<interTDDFDD>FDD</interTDDFDD>\n<interBandwidth>20000</interBandwidth>\n" +
+            "<interBand>1</interBand>\n<interCellID>72</interCellID>\n<interpci>67</interpci>\n" +
+            "<interrssi>&#45;55.4&#32;&#47;&#32;&#45;58.0&#32;&#47;&#32;&#45;55.4&#32;&#47;&#32;&#45;58.0</interrssi>\n" +
+            "<interrsrp>&#45;82.6&#32;&#47;&#32;&#45;85.1&#32;&#47;&#32;&#45;82.6&#32;&#47;&#32;&#45;85.2</interrsrp>\n" +
+            "<interrsrq>&#45;6.6&#32;&#47;&#32;&#45;6.9&#32;&#47;&#32;&#45;6.6&#32;&#47;&#32;&#45;6.9</interrsrq>\n" +
+            "<intercinr>15.6&#32;&#47;&#32;14.1&#32;&#47;&#32;15.6&#32;&#47;&#32;14.1</intercinr>\n" +
+            "<intersinr>18</intersinr>\n<intercqi>14&#32;&#47;&#32;14</intercqi>\n" +
+            "<interulmcs>22</interulmcs>\n<intertxpwr>21.0</intertxpwr>\n" +
+            "<Status_Roam>NO</Status_Roam>\n<CURBAND>1</CURBAND>\n<interEARFCN>100</interEARFCN>\n" +
+            "</wireless>\n</xml>\n";
+
+        public const string SysInfoXml =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" ?><xml><sysinfo>" +
+            "<uboot_ver></uboot_ver><fw_ver>3.1.4</fw_ver><lte_fw>0.3.4.1</lte_fw>" +
+            "<lte_status>Connected</lte_status><imestr>358215107383921</imestr>" +
+            "<mb_hw_ver>A</mb_hw_ver><modem_ver>0.0</modem_ver><mb_sn></mb_sn>" +
+            "<uptime>5 hours, 35 mins, 44 secs</uptime><lte_up_time>5 hours, 33 mins, 22 secs</lte_up_time>" +
+            "<product_model>HA6400</product_model></sysinfo></xml>";
+
+        public const string ThroughputXml =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" ?><xml><netratelist>" +
+            "<time>20240</time><dl_rate>4619</dl_rate><rxp>1899470</rxp><rxb>1660638967</rxb>" +
+            "<ul_rate>4300</ul_rate><txp>1208897</txp><txb>286514566</txb></netratelist></xml>";
+
+        public const string PdnXml =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" ?><xml><pdn_info><PDN>" +
+            "<profile>APN1</profile><ip_type>ipv4</ip_type><ipaddr>26.191.128.201</ipaddr>" +
+            "<subnet>255.0.0.0</subnet><gateway>26.0.0.54</gateway>" +
+            "<prim_dns>10.255.255.254</prim_dns><sec_dns>10.10.10.10</sec_dns>" +
+            "<conn_uptime>150</conn_uptime></PDN></pdn_info></xml>";
+
+        public const string DhcpXml =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" ?><xml>" +
+            "<clilist><lease_nip>192.168.1.10</lease_nip><lease_mac>2e:54:14:65:42:4e</lease_mac><lease_hostname>Apple</lease_hostname></clilist>" +
+            "<clilist><lease_nip>192.168.1.13</lease_nip><lease_mac>6a:84:73:e2:cc:2d</lease_mac><lease_hostname>Siavash&#45;s&#45;A26</lease_hostname></clilist>" +
+            "<clilist><lease_nip>192.168.1.17</lease_nip><lease_mac>b8:57:d8:8f:f2:c3</lease_mac><lease_hostname>android&#45;d4db47fc2b50aca6</lease_hostname></clilist>" +
+            "<clilist><lease_nip>192.168.1.11</lease_nip><lease_mac>e2:87:53:c3:f4:b2</lease_mac><lease_hostname>POCO&#45;X5&#45;5G</lease_hostname></clilist>" +
+            "<clilist><lease_nip>192.168.1.100</lease_nip><lease_mac>54:27:1e:ef:a4:c3</lease_mac><lease_hostname>DESKTOP&#45;HFOLGPJ</lease_hostname></clilist>" +
+            "</xml>";
+
+        private static byte[] Resp(string bodyText, string contentType = "text/xml", string extra = "")
+        {
+            var b = Encoding.UTF8.GetBytes(bodyText);
+            var head = Encoding.ASCII.GetBytes(
+                "HTTP/1.1 200 OK\r\nContent-Type: " + contentType + "; charset=utf-8\r\n" +
+                "Content-Length: " + b.Length + "\r\nConnection: close\r\nCache-Control: no-store\r\n" +
+                (extra.Length > 0 ? extra + "\r\n" : "") + "\r\n");
+            var all = new byte[head.Length + b.Length];
+            head.CopyTo(all, 0);
+            b.CopyTo(all, head.Length);
+            return all;
+        }
+
+        private static byte[] Xml(string inner) => Resp(inner);
+        private static byte[] LoginPage() => Resp(LoginPageHtml, "text/html");
+
+        private static async Task<string> ReadHead(NetworkStream s)
+        {
+            var buf = new StringBuilder();
+            var one = new byte[1];
+            while (!buf.ToString().Contains("\r\n\r\n", StringComparison.Ordinal))
+            {
+                int n = await s.ReadAsync(one, 0, 1);
+                if (n <= 0) break;
+                buf.Append((char)one[0]);
+            }
+            return buf.ToString();
+        }
+
+        private static int ContentLength(string head)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(
+                head, @"Content-Length:\s*(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            return m.Success ? int.Parse(m.Groups[1].Value) : 0;
+        }
+
+        private static async Task<byte[]> ReadExact(NetworkStream s, int len)
+        {
+            var data = new byte[len];
+            int got = 0;
+            while (got < len)
+            {
+                int n = await s.ReadAsync(data, got, len - got);
+                if (n <= 0) break;
+                got += n;
+            }
+            return data;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _cts.Cancel();
+            try { _listener.Stop(); } catch { }
+            await Task.Delay(20);
+            _cts.Dispose();
+        }
+    }
+
+    private static Task Ha6400RadioParsing()
+    {
+        var sig = new LinkSignal { Enabled = true, Kind = "Lte", Source = "MCI" };
+        var stats = new ModemStats();
+        LocalNet.ParseMciWireless(MciSimServer.WirelessXml, sig, stats);
+
+        // مقادیر اسلش‌دار چهارآنتنه: اولین عدد باید برداشته شود (نه جمع، نه آخرین)
+        Assert(Math.Abs(sig.Rsrp - (-82.6)) < 0.01, "rsrp=" + sig.Rsrp);
+        Assert(Math.Abs(sig.RssiDbm - (-55.4)) < 0.01, "rssi=" + sig.RssiDbm);
+        Assert(Math.Abs(sig.Rsrq - (-6.6)) < 0.01, "rsrq=" + sig.Rsrq);
+        Assert(Math.Abs(sig.Sinr - 18) < 0.01, "sinr=" + sig.Sinr);
+        Assert(sig.Band == 1, "band=" + sig.Band);
+        Assert(sig.NetworkType == "LTE-FDD", "net=" + sig.NetworkType);
+        Assert(sig.Operator.Contains("Irancell"), "op=" + sig.Operator);   // 432-35 = MTN Irancell (GSMA)
+        Assert(stats.Plmn == "43235", "plmn=" + stats.Plmn);
+        Assert(stats.UeState == "Connected", "ue=" + stats.UeState);
+
+        // پهنای‌باند کیلوهرتزی (20000 kHz) باید 20 MHz تفسیر شود — نه «20000 MHz»!
+        Assert(stats.RadioExtra.Contains("20 MHz BW"), "bw extra=" + stats.RadioExtra);
+        Assert(!stats.RadioExtra.Contains("20000"), "raw kHz must be normalized: " + stats.RadioExtra);
+        Assert(stats.RadioExtra.Contains("PCI 67"), "pci extra=" + stats.RadioExtra);
+        Assert(stats.RadioExtra.Contains("EARFCN 100"), "earfcn extra=" + stats.RadioExtra);
+
+        Assert(sig.SignalPct is > 60 and < 90, "pct=" + sig.SignalPct);   // RSRP −82.6 → ~۷۵٪
+
+        LocalNet.ParseMciSysInfo(MciSimServer.SysInfoXml, stats);
+        Assert(stats.Model == "HA6400", "model=" + stats.Model);
+        Assert(stats.Firmware == "3.1.4", "fw=" + stats.Firmware);
+        Assert(stats.LteFirmware == "0.3.4.1", "ltefw=" + stats.LteFirmware);
+
+        LocalNet.ParseMciDhcpList(MciSimServer.DhcpXml, stats);
+        Assert(stats.ConnectedDevices == 5, "devices=" + stats.ConnectedDevices);
+
+        LocalNet.ParseMciPdn(MciSimServer.PdnXml, stats);
+        Assert(stats.WanIp == "26.191.128.201", "wan=" + stats.WanIp);
+        Assert(stats.Dns.Contains("10.255.255.254") && stats.Dns.Contains("10.10.10.10"), "dns=" + stats.Dns);
+        return Task.CompletedTask;
+    }
+
+    private static Task Ha6400FamilyDetection()
+    {
+        // صفحهٔ ورود واقعی: فرم ندارد ولی نشانه‌های JS لاگین را دارد
+        Assert(LocalNet.LooksLikeHtmlLogin(MciSimServer.LoginPageHtml), "real login page must look like a login page");
+        Assert(LocalNet.LooksLikeMciFamilyLogin(MciSimServer.LoginPageHtml), "must fingerprint the MCI-family login");
+        Assert(!LocalNet.LooksLikeMciFamilyLogin(
+            "<html><title>Router</title><form action=/login><input type=password name=pw></form></html>"),
+            "a plain form login is not the MCI-family JS login");
+        Assert(!LocalNet.LooksLikeMciFamilyLogin("<html><body>hello</body></html>"), "no markers → false");
+        // عنوان «4G LTE WiFi Router» به‌تنهایی کافی نیست؛ باید getLoginStok+rand_PWD هم باشد
+        Assert(!LocalNet.LooksLikeMciFamilyLogin("<html><title>4G LTE WiFi Router</title></html>"), "title alone is not enough");
+        return Task.CompletedTask;
+    }
+
+    private static async Task Ha6400EndToEnd()
+    {
+        await using var sim = new MciSimServer();
+        LocalNet.ResetMci();
+        try
+        {
+            var r = await LocalNet.ReadMciAsync("127.0.0.1", sim.Port, "admin", "secretpass",
+                3000, CancellationToken.None, httpsFirst: false);
+            Assert(r != null, "family login must not return null");
+            var (sig, stats) = r!.Value;
+
+            Assert(stats.MciDetected, "must be detected as MCI family");
+            Assert(stats.Readable, "stats.Readable");
+            Assert(Math.Abs(sig.Rsrp - (-82.6)) < 0.01, "rsrp=" + sig.Rsrp);
+            Assert(sig.Band == 1, "band=" + sig.Band);
+            Assert(sig.NetworkType == "LTE-FDD", "net=" + sig.NetworkType);
+            Assert(stats.Model == "HA6400", "model=" + stats.Model);
+            Assert(stats.ConnectedDevices == 5, "devices=" + stats.ConnectedDevices);
+            Assert(stats.WanIp == "26.191.128.201", "wan=" + stats.WanIp);
+            Assert(Math.Abs(stats.DlRate - 4619) < 1, "dl=" + stats.DlRate);
+            Assert(sig.Source == "MCI HA6400 API", "source=" + sig.Source);
+            Assert(sig.SignalPct >= 0, "pct=" + sig.SignalPct);
+
+            var diag = LocalNet.Diag;
+            Assert(diag != null && diag.Ok, "diag must report success");
+            Assert(diag!.Text.Contains("توکن لاگین گرفته شد"), "stok step must be logged: " + diag.Text);
+            Assert(diag.Text.Contains("دستگاه متصل"), "device count must be logged");
+
+            lock (sim.Log)
+            {
+                Assert(sim.Log.Any(l => l.Contains("getLoginStok")), "getLoginStok must be called");
+                Assert(sim.Log.Any(l => l.Contains("setUserCheck")), "setUserCheck must be called");
+                Assert(sim.Log.Any(l => l.Contains("setLOGINvalue")), "setLOGINvalue must be called");
+            }
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task Ha6400StateTwoLogout()
+    {
+        await using var sim = new MciSimServer { StateTwoTimes = 1 };
+        LocalNet.ResetMci();
+        try
+        {
+            var r = await LocalNet.ReadMciAsync("127.0.0.1", sim.Port, "admin", "secretpass",
+                3000, CancellationToken.None, httpsFirst: false);
+            Assert(r != null && r.Value.stats.MciDetected && r.Value.signal.SignalPct >= 0,
+                "state=2 must be resolved via logoutAllusers");
+            lock (sim.Log)
+            {
+                Assert(sim.Log.Any(l => l.Contains("logoutAllusers")), "logoutAllusers must be sent: " +
+                    string.Join(" | ", sim.Log.Take(12)));
+                // بعد از logoutAllusers باید دوباره setUserCheck بیاید و امتیاز یک شود
+                Assert(sim.Log.Count(l => l.Contains("setUserCheck")) >= 2, "setUserCheck retried after logout");
+            }
+            var diag = LocalNet.Diag!;
+            Assert(diag.Text.Contains("کاربر دیگری وارد است"), "state=2 must be explained: " + diag.Text);
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task Ha6400WrongPassword()
+    {
+        await using var sim = new MciSimServer { WrongPassword = true };
+        LocalNet.ResetMci();
+        try
+        {
+            var diag = await LocalNet.TestModemAsync("127.0.0.1", sim.Port, "admin", "WRONG-pass",
+                false, 3000);
+            Assert(!diag.Ok, "wrong password must not succeed");
+            Assert(diag.Text.Contains("رمز مودم اشتباه است"), "state=4 must be explained: " + diag.Summary);
+            Assert(diag.Text.Contains("setUserCheck"), "the failing step must be named");
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task Ha6400ProbeWithCreds()
+    {
+        await using var sim = new MciSimServer();
+        LocalNet.ResetMci();
+        try
+        {
+            var probe = await LocalNet.ProbeModemAsync("127.0.0.1", sim.Port, false, 2500,
+                CancellationToken.None, "admin", "secretpass");
+            Assert(probe.Ok, "probe with creds must find signal endpoints: " + probe.Summary);
+            Assert(probe.Text.Contains("★"), "star lines expected: " + probe.Text);
+            Assert(probe.Text.Contains("wirelessstatus"), "wirelessstatus must be among found: " + probe.Text);
+            lock (sim.Log)
+                Assert(sim.Log.Any(l => l.Contains("setLOGINvalue")), "probe must log in like the browser");
+        }
+        finally { LocalNet.ResetMci(); }
     }
 
     // ───────────── Geo parsers ─────────────

@@ -178,7 +178,7 @@ public static partial class LocalNet
                 AutomaticDecompression = System.Net.DecompressionMethods.None,
             };
             using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(timeoutMs) };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd("NetSanj/1.5");
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("NetSanj/1.6");
             if (!string.IsNullOrEmpty(user))
                 http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
                     "Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(user + ":" + pass)));
