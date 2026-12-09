@@ -118,6 +118,94 @@ public static partial class LocalNet
 
     // ─────────────────────────── خواندن مقدارها ───────────────────────────
 
+    /// <summary>توصیف کوتاه یک پاسخ برای گزارش: نوع و حجم و چند نشانه</summary>
+    public static string Describe(string body)
+    {
+        if (string.IsNullOrEmpty(body)) return "بدنهٔ خالی";
+        string kind = body.TrimStart().StartsWith("<", StringComparison.Ordinal)
+            ? (body.Contains("<?xml", StringComparison.OrdinalIgnoreCase) || body.Contains("<xml", StringComparison.OrdinalIgnoreCase) ? "XML" : "HTML")
+            : body.TrimStart().StartsWith("{", StringComparison.Ordinal) ? "JSON" : "متن";
+        string extra = "";
+        var t = System.Text.RegularExpressions.Regex.Match(body, @"<title[^>]*>([^<]{2,50})</title>",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200));
+        if (t.Success) extra = " · عنوان: " + t.Groups[1].Value.Trim();
+        return $"{kind}/{body.Length} بایت" + extra;
+    }
+
+    /// <summary>
+    /// کاوش endpointها: روی فریم‌وری که API MCI را ندارد، نشان می‌دهد چه چیزی <b>هست</b>.
+    /// هر مسیر با GET امتحان می‌شود و فقط نوع/کد/حجم گزارش می‌شود (بدون تغییر چیزی در مودم).
+    /// ورودی/تنظیمات را دست نمی‌زند؛ فقط می‌خواند.
+    /// </summary>
+    public static async Task ProbeEndpointsAsync(
+        string host, int port, bool useHttps, ModemDiagnostic diag, CancellationToken ct)
+    {
+        string scheme = useHttps ? "https" : "http";
+        string b = $"{scheme}://{host}:{port}";
+        using var http = NewClient(new CookieContainer(), 2000);
+
+        (string path, string label)[] paths =
+        {
+            ("/cgi-bin/topicons.cgi?Command=getTopIcons", "topicons (MCI)"),
+            ("/cgi-bin/wirelessstatus.cgi?Command=GetWireless", "wirelessstatus (MCI)"),
+            ("/cgi-bin/login.cgi?Command=getLoginStok", "login MCI"),
+            ("/cgi-bin/systeminfo.cgi?Command=GetSetting", "systeminfo (MCI)"),
+            ("/goform/goform_get_cmd_process?cmd=Z5g_RSRP,Z5g_SINR,network_type", "ZTE goform"),
+            ("/api/device/signal", "Huawei API"),
+            ("/api/monitoring/status", "Huawei status"),
+            ("/api/device/information", "Huawei info"),
+            ("/cgi-bin/luci/api/modem/status", "OpenWrt LuCI"),
+            ("/cgi-bin/status.cgi?Command=getLocalNetworkStatusASP", "status.cgi (MCI-like)"),
+            ("/status.html", "صفحهٔ status"),
+            ("/html/status.html", "صفحهٔ html/status"),
+            ("/cgi-bin/home", "cgi-bin/home"),
+            ("/cgi.html", "cgi.html"),
+            ("/index.html", "index"),
+            ("/login.html", "login.html"),
+            ("/", "صفحهٔ خانه"),
+            ("/getcfgadv", "getcfgadv (رایج در این فریم‌ورها)"),
+            ("/goform/getStatus", "goform/getStatus"),
+            ("/goform/getWanStatus", "goform/getWanStatus"),
+        };
+
+        int hits = 0;
+        foreach (var (path, label) in paths)
+        {
+            if (ct.IsCancellationRequested) break;
+            var r = await SendAsync(http, HttpMethod.Get, b + path, null, "", ct);
+            if (!r.ok)
+                continue;                      // بی‌پاسخ‌ها را گزارش نمی‌کنیم تا لاگ شلوغ نشود
+            if (r.code >= 400 && r.code is not (401 or 403))
+                continue;
+
+            hits++;
+            string verdict = LooksLikeHtmlLogin(r.body)
+                ? "صفحهٔ ورود"
+                : MciHasSignalData(r.body) ? "داده دارد ★"
+                : r.code is 401 or 403 ? "نیاز به ورود"
+                : "پاسخ داد";
+            diag.Add(r.code is 200 && verdict.Contains("★"),
+                     label + "  " + path,
+                     $"HTTP {r.code} · {Describe(r.body)} · {verdict}");
+        }
+
+        if (hits == 0)
+            diag.Add(false, "هیچ endpoint شناخته‌شده‌ای جواب نداد",
+                "فریم‌ور ناشناخته است؛ اگر پنل مودم را در مرورگر باز کردید، آدرس صفحهٔ وضعیت را بفرستید تا پشتیبانی اضافه شود");
+        else
+            diag.Add(true, "کاوش تمام شد", $"{hits} مسیر پاسخ داد — هر خط ★ یعنی همان‌جا داده‌ی سیگنال هست");
+    }
+
+    /// <summary>آیا این پاسخ نشانهٔ داده‌ی رادیویی دارد؟ (RSRP/SINR/سطح سیگنال)</summary>
+    public static bool MciHasSignalData(string body)
+    {
+        if (string.IsNullOrEmpty(body)) return false;
+        if (HasRadioData(body)) return true;
+        return System.Text.RegularExpressions.Regex.IsMatch(body,
+            @"(?i)(rsrp|rsrq|sinr|signal[ _]?(strength|level|quality)|sinal|lte_signal|csq|\bssi\b|rscp|ecio)",
+            System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromMilliseconds(250));
+    }
+
     /// <summary>آیا مسیر ریدایرکت، صفحه‌ی ورود است؟</summary>
     public static bool IsLoginPath(string path) =>
         !string.IsNullOrEmpty(path) &&
@@ -480,6 +568,12 @@ public static partial class LocalNet
         {
             http.Dispose();
             lock (MciLock) { _mciLastNote = "مودم به درخواست ورود جواب نداد: " + (stokRes.err.Length > 0 ? stokRes.err : "پاسخ نامعتبر"); }
+            // ← اینجا قبلاً هیچ خطی در گزارش نوشته نمی‌شد و لاگ کاربر نیمه‌کاره می‌ماند
+            diag?.Add(false, "login.cgi?Command=getLoginStok",
+                !stokRes.ok
+                    ? "بدون پاسخ (" + (stokRes.err.Length > 0 ? stokRes.err : "تایم‌اوت") + ")"
+                    : $"HTTP {stokRes.code} · {Describe(stokRes.body)} — یعنی این فریم‌ور توکن لاگین MCI نمی‌دهد");
+            _mciLastNote = "این مودم توکن لاگین MCI نمی‌دهد؛ رابط وبش نسخه‌ی دیگری است";
             return null;
         }
 
@@ -754,9 +848,17 @@ public static partial class LocalNet
         string vendor = VendorHint(home.body);
         diag.Add(true, "صفحه‌ی خانه باز شد",
             $"HTTP {home.code} · {home.body.Length} بایت" + (title.Length > 0 ? " · عنوان: " + title : ""));
+        bool looksLteRouter = System.Text.RegularExpressions.Regex.IsMatch(home.body,
+            @"(?i)4g|lte|td-?lte|router", System.Text.RegularExpressions.RegexOptions.None,
+            TimeSpan.FromMilliseconds(250));
+
         if (vendor.Length > 0)
             diag.Add(true, "احتمال سازنده", vendor +
-                (vendor.Contains("MCI") ? " — ولی CGI آن جواب نداد؛ شاید فریم‌ور غیرمعمول یا آدرس اشتباه است" : ""));
+                (vendor.Contains("MCI")
+                    ? (looksLteRouter
+                        ? " — به‌نظر خودِ مودم ۴G/LTE است، ولی API استاندارد MCI را ندارد (فریم‌ور متفاوت)"
+                        : " — ولی CGI آن جواب نداد؛ شاید آدرس اشتباه است")
+                    : ""));
         else
             diag.Add(false, "سازنده ناشناخته", "هیچ نشانه‌ای از MCI/TP-Link/Huawei/ZTE… در صفحه نبود");
 
@@ -798,7 +900,40 @@ public static partial class LocalNet
 
         if (found.Count == 0)
             diag.Add(false, "هیچ MCI در آدرس‌های نزدیک پیدا نشد",
-                "آدرس پشت مودم را بخوانید؛ یا یک‌بار مودم را ری‌استارت کنید تا IP پیش‌فرض ۱۹۲.۱۶۸.۰.۱ برگردد");
+                "اگر خودِ همین آدرس مودم است (عنوان «4G LTE WiFi Router»)، فریم‌ورش API MCI ندارد — دکمهٔ «کاوش مودم» را بزنید");
+    }
+
+    /// <summary>
+    /// «کاوش مودم»: آدرس را می‌شناسد و endpointهای شناخته‌شده را امتحان می‌کند.
+    /// برای وقتی که فریم‌ور با MCI LT643 استاندارد فرق دارد.
+    /// </summary>
+    public static async Task<ModemDiagnostic> ProbeModemAsync(
+        string host, int port, bool httpsFirst, int timeoutMs, CancellationToken ct = default)
+    {
+        var diag = new ModemDiagnostic();
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            diag.Add(false, "آدرس خالی است", "مثلاً 192.168.1.1");
+            diag.Summary = "آدرس مودم وارد نشده.";
+            return diag;
+        }
+        ResetMci();
+        try
+        {
+            await IdentifyAsync(host.Trim(), port, timeoutMs, diag, ct);
+            diag.Add("— کاوش endpointهای API —");
+            await ProbeEndpointsAsync(host.Trim(), port, httpsFirst, diag, ct);
+            diag.Ok = diag.Lines.Any(l => l.Contains("★"));
+            diag.Summary = diag.Ok
+                ? "مسیرهایی پیدا شد که داده‌ی سیگنال دارند (خطوط ★) — همین‌ها را برایم بفرستید"
+                : "هیچ مسیری داده‌ی سیگنال نداد؛ اگر پنل مودم را در مرورگر باز کردید، آدرس صفحهٔ وضعیت را بفرستید";
+        }
+        catch (Exception ex)
+        {
+            diag.Add(false, "خطا", ex.GetType().Name + ": " + ex.Message);
+            diag.Summary = "کاوش با خطا تمام شد: " + ex.GetType().Name;
+        }
+        return diag;
     }
 
     /// <summary>تست مستقل اتصال مودم برای دکمه‌ی تنظیمات — با آدرس و رمزِ همان لحظه‌ی فرم (دور زدن کش)</summary>

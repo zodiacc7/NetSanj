@@ -150,6 +150,7 @@ public static class Lang
     public static string SigHttps => T("اول HTTPS (امن‌تر)", "Try HTTPS first (safer)");
     public static string LblModemTest => T("تست اتصال مودم", "Test modem connection");
     public static string BtnRunTest => T("تست کن", "Test");
+    public static string BtnProbe => T("کاوش مودم", "Probe modem");
 
     public static string CauseTitle => T("تشخیص: مشکل کجاست؟", "Diagnosis: where is the problem?");
     public static string Cause(FaultCause c) => c switch

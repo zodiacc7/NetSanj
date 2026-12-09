@@ -755,8 +755,13 @@
                                 <StackPanel>
                                     <Grid>
                                         <TextBlock x:Name="LblModemTest" Text="تست اتصال مودم" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                        <Button x:Name="BtnModemTest" Content="تست کن" HorizontalAlignment="Left"
-                                                Padding="14,5" Click="BtnModemTest_Click"/>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+                                            <Button x:Name="BtnModemTest" Content="تست کن"
+                                                    Padding="14,5" Click="BtnModemTest_Click"/>
+                                            <Button x:Name="BtnModemProbe" Content="کاوش مودم"
+                                                    Padding="14,5" Margin="8,0,0,0" Click="BtnModemProbe_Click"
+                                                    ToolTip="endpointهای API مودم را امتحان می‌کند و می‌گوید کدام‌جا داده‌ی سیگنال هست"/>
+                                        </StackPanel>
                                     </Grid>
                                     <TextBlock x:Name="ModemTestSummary" Style="{StaticResource Muted}" Margin="0,8,0,0"
                                                TextWrapping="Wrap" Text=""/>
