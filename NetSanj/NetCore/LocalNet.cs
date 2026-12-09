@@ -19,7 +19,7 @@ namespace NetSanj;
 ///
 /// هیچ‌کدام از این تست‌ها ترافیک اینترنت مصرف نمی‌کنند؛ همه در شبکه‌ی محلی می‌مانند.
 /// </summary>
-public static class LocalNet
+public static partial class LocalNet
 {
     // ────────────────────────── کشف گیت‌وی/آداپتور ──────────────────────────
 
