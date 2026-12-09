@@ -151,11 +151,11 @@ public static partial class LocalNet
         }
         if (!page.ok) throw new InvalidOperationException("صفحه باز نشد: " + page.err);
 
-        string dir = Path.Combine(
+        string dir = System.IO.Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "NetSanj");
-        Directory.CreateDirectory(dir);
-        string file = Path.Combine(dir, "modem-login.html");
-        await File.WriteAllTextAsync(file, page.body, ct);
+        System.IO.Directory.CreateDirectory(dir);
+        string file = System.IO.Path.Combine(dir, "modem-login.html");
+        await System.IO.File.WriteAllTextAsync(file, page.body, ct);
 
         // خلاصهٔ چیزهای مهم را هم کنارش بگذار
         var notes = new StringBuilder();
@@ -169,7 +169,7 @@ public static partial class LocalNet
             "<script[^>]+src=[\"']([^\"']+)[\"']", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
             .Select(m => m.Groups[1].Value).Take(12)));
         matches_reset(notes, page.body);
-        await File.WriteAllTextAsync(file + ".txt", notes.ToString(), ct);
+        await System.IO.File.WriteAllTextAsync(file + ".txt", notes.ToString(), ct);
         return file;
     }
 
