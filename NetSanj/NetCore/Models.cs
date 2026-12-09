@@ -307,7 +307,7 @@ public sealed class ModemDiagnostic
     public string Summary { get; set; } = "";
 
     public void Add(string line) => Lines.Add(line);
-    public void Add(string ok, string what, string detail = "") =>
+    public void Add(bool ok, string what, string detail = "") =>
         Lines.Add((ok ? "✓ " : "✗ ") + what + (detail.Length > 0 ? " — " + detail : ""));
 
     public string Text => string.Join(Environment.NewLine, Lines);
