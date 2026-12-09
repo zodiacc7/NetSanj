@@ -1571,7 +1571,7 @@ internal static class Program
         LocalNet.ResetMci();
         try
         {
-            var probe = await LocalNet.ProbeModemAsync("127.0.0.1", sim.Port, false, 2500,
+            var probe = await LocalNet.ProbeModemAsync("127.0.0.1", sim.Port, false, 500,
                 CancellationToken.None, "admin", "secretpass");
             Assert(probe.Ok, "probe with creds must find signal endpoints: " + probe.Summary);
             Assert(probe.Text.Contains("★"), "star lines expected: " + probe.Text);
