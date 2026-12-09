@@ -1118,7 +1118,7 @@ internal static class Program
         Assert(LocalNet.Describe(loginPage).Contains("4G LTE WiFi Router"), "title must be reported");
 
         // فرم ورود باید قابل فهم باشد: action و نام فیلدها
-        var action = System.Text.RegularExpressions.Regex.Match(loginPage, "action\s*=\s*[\"']([^\"']*)[\"']");
+        var action = System.Text.RegularExpressions.Regex.Match(loginPage, @"action\s*=\s*[""']([^""']*)[""']");
         Assert(action.Success && action.Groups[1].Value.Contains("login"), "form action must be parsed");
         Assert(loginPage.Contains("type=password"), "password field detectable");
         Assert(loginPage.Contains("type=text"), "username field detectable");
