@@ -69,10 +69,30 @@
 - نکتهٔ CI: تست اول انتظار «خوب» برای RSRP −۹۲ داشت که غلط بود (طبق جدول «متوسط» است) و پارس جدول HTML
   با الگوی `Label:` کار نمی‌کرد؛ هر دو اصلاح شدند.
 
+## نسخه ۱.۵ — درایور اختصاصی مودم MCI LT643
+
+داده‌ی این بخش از یک دامپ فریم‌ور واقعی (`dump_fw.zip` → `rootfs2.bin` با `ubi_reader`) آمده، نه از حدس:
+
+- **دستگاه:** MCI LT643 / کد محصول `EG3013TW` / چیپست `GDM7243QT` (GCT) / فریم‌ور `B7243QT 3.1.4` / lighttpd / LAN `192.168.0.1`.
+- **معماری API:** `GET|POST /cgi-bin/<name>.cgi` با `Command=` و پاسخ XML ریشه‌ی `<xml>`؛ **REST/JSON ندارد**.
+- **جریان ورود:** `login.cgi?Command=getLoginStok` → `setUserCheck` → `setLOGINvalue` → `maintenance.cgi?Command=getSessinStok`;
+  POSTها هدر `X-Stok` می‌خواهند و نشست با کوکی است. `state` در `setUserCheck`: ۱=OK، ۲=کاربر دیگر، ۳=ادمین، ۴=رمز غلط.
+- **نکته‌ی امنیتی:** در `js/enc.js` تابع `RSA.encryptByDefaultKey` هویت است → رمز **plaintext** می‌رود. `js/rsa.js` هست ولی لود نمی‌شود.
+  پس `ModemHttpsFirst` پیش‌فرض روشن است و هشدار در `ModemStats.SecurityNote` نمایش داده می‌شود.
+- **قفل:** ۳ تلاش ناموفق → ۳ دقیقه قفل. `LockoutCooldown = ۵ دقیقه` تا خودِ برنامه باعث قفل نشود.
+- `NetCore/LocalNet.Mci.cs` (partial class): `MciContext` کش‌شده ۸ دقیقه‌ای، `ReadMciAsync` (تشخیص با `topicons.cgi`،
+  سپس لاگین و خواندن موازی `wirelessstatus` + `systeminfo` + `throughput` + `net_statistics`).
+- پارس‌های خالص و تست‌پذیر: `ParseMciWireless`، `ParseMciTopIcons`، `ParseMciSysInfo`، `ParseMciThroughput`،
+  `ParseMciNetStat`، `ParseMciPdn` + کمکی‌ها `MciValue`/`MciNum`/`MciOperator`/`MciBandFromFrequency`.
+- **`NONE` → `NaN`** (نه صفر): مقدار ناموجود نباید ۰٪ سیگنال تفسیر شود. منفیِ یونیکد (`U+2212`) هم پاک می‌شود.
+- **بدون رمز** هم سطح سیگنال ۰..۷ از `topicons` خوانده می‌شود (نگاشت خطی ۷→۵ نوار).
+- **باقیمانده بستهٔ اپراتور** در این فریم‌ور API ندارد (نه USSD نه استعلام شارژ) — در README هم صریح گفته شده.
+- ۴ تست جدید (جمعاً ۳۴) با XML واقعی: پارس رادیویی، NONE/PLMN/فرکانس، آمار و مصرف، تشخیص و مقاومت در برابر XML خراب.
+
 ## کارهای باز/احتمالی برای قدم بعد
 
 - [ ] **تست رابط روی ویندوز واقعی** و رفع ریزه‌کاری‌های ظاهری (اولین اولویت).
-- [ ] تست میدانی تشخیص مودم روی یک مودم TD-LTE واقعی (آدرس‌های `192.168.8.1` / `192.168.1.1` / `192.168.0.1`).
+- [ ] تست میدانی روی مودم MCI LT643 واقعی (لاگین، `wirelessstatus`، و رفتار پس از ریبوت مودم).
 - [ ] نمودار تاریخچه پینگ (mini sparkline) در تب آلارم (بر اساس همان الگوی Canvas کارت سیگنال).
 - [ ] خروجی CSV/JSON گزارش‌گیری از خلاصه ۲۴ ساعته.
 - [ ] تست چند مقصد داخلی از طریق پروکسی.

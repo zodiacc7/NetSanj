@@ -37,6 +37,7 @@ public sealed class AppSettings
     public string ModemLoginPass { get; set; } = "";
     public string ModemSignalPath { get; set; } = "";    // اختیاری: مسیر JSON وضعیت (اگر مودم API دارد)
     public bool SignalHistoryEnabled { get; set; } = true;
+    public bool ModemHttpsFirst { get; set; } = true;     // MCI: اول ۴۴۳ (رمز متن ساده می‌رود)
 
     public string[] DomesticSites { get; set; } =
     {
@@ -240,7 +241,7 @@ public sealed class LinkSignal
 {
     public bool Enabled { get; set; }
     public string Kind { get; set; } = "";             // WiFi | Lte | Ethernet | None
-    public string Ssid { get; set; } = "";
+    public string Ssid { get; set; } = "";             // نام وای‌فای یا نام اپراتور
     public int SignalPct { get; set; } = -1;           // 0..100
     public double RssiDbm { get; set; } = double.NaN;  // −۳۰..−۹۰ (وای‌فای) یا RSRP (LTE)
     public int LinkMbps { get; set; } = -1;            // سرعت لینک رادیویی
@@ -270,6 +271,27 @@ public sealed class ModemStats
     public string WanIp { get; set; } = "";
     public string Dns { get; set; } = "";
     public string Note { get; set; } = "";
+
+    // ── درایور اختصاصی MCI LT643 (EG3013TW / GDM7243QT) ──
+    public bool MciDetected { get; set; }           // دستگاه از خانواده‌ی MCI شناسایی شد
+    public string Scheme { get; set; } = "";        // http | https
+    public string SecurityNote { get; set; } = "";   // هشدار فرستادن رمز روی HTTP
+    public int SignalLevel { get; set; } = -1;      // ۰..۷ (topicons)
+    public string Plmn { get; set; } = "";          // مثلاً 432-11
+    public string UeState { get; set; } = "";       // Connected / Disconnected
+    public string Scc { get; set; } = "";           // حامل ثانویه (Carrier Aggregation)
+    public string RadioExtra { get; set; } = "";    // DL MHz · BW · CQI · CINR
+    public string LteFirmware { get; set; } = "";
+    public string LteUptime { get; set; } = "";
+    public string Serial { get; set; } = "";
+    public string Imei { get; set; } = "";
+    public string SupportedBands { get; set; } = "";
+    public double DlRate { get; set; } = double.NaN;   // بایت/ثانیه
+    public double UlRate { get; set; } = double.NaN;
+    public double RxTotal { get; set; } = double.NaN;  // بایت از زمان بوت
+    public double TxTotal { get; set; } = double.NaN;
+    public double MonthGb { get; set; } = double.NaN;  // مصرف ماه جاری مودم
+    public double YearGb { get; set; } = double.NaN;   // مجموع ۱۲ ماه ثبت‌شده در مودم
 }
 
 /// <summary>یک نمونه در تاریخچه‌ی سیگنال — برای دیدن روند و افت‌وخیز</summary>

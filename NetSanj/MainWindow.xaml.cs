@@ -171,6 +171,7 @@ public partial class MainWindow : Window
         LblModemPass.Text = Lang.LblModemPass;
         LblSignalPath.Text = Lang.LblSignalPath;
         SignalHistoryCheck.Content = Lang.SigHistory;
+        ModemHttpsCheck.Content = Lang.SigHttps;
         if (_last != null) RenderLocal(_last);
 
         // فیلترشکن
@@ -279,6 +280,7 @@ public partial class MainWindow : Window
         GatewayPingCheck.IsChecked = _settings.GatewayPingEnabled;
         GatewayHttpCheck.IsChecked = _settings.GatewayHttpEnabled;
         SignalHistoryCheck.IsChecked = _settings.SignalHistoryEnabled;
+        ModemHttpsCheck.IsChecked = _settings.ModemHttpsFirst;
         ModemUserBox.Text = _settings.ModemLoginUser;
         ModemPassBox.Text = _settings.ModemLoginPass;
         SignalPathBox.Text = _settings.ModemSignalPath;
@@ -322,6 +324,9 @@ public partial class MainWindow : Window
         _settings.GatewayPingEnabled = GatewayPingCheck.IsChecked == true;
         _settings.GatewayHttpEnabled = GatewayHttpCheck.IsChecked == true;
         _settings.SignalHistoryEnabled = SignalHistoryCheck.IsChecked == true;
+        bool httpsWas = _settings.ModemHttpsFirst;
+        _settings.ModemHttpsFirst = ModemHttpsCheck.IsChecked == true;
+        if (httpsWas != _settings.ModemHttpsFirst) LocalNet.ResetMci();
         _settings.ModemLoginUser = ModemUserBox.Text.Trim();
         _settings.ModemLoginPass = ModemPassBox.Text;
         _settings.ModemSignalPath = SignalPathBox.Text.Trim();
@@ -786,6 +791,11 @@ public partial class MainWindow : Window
             : s.Modem is { LoginRequired: true } ? "login required"
             : wifi != null ? "netsh" : "";
 
+        // هشدار امنیتی درایور MCI (رمز روی HTTP)
+        if (!string.IsNullOrEmpty(s.Modem?.SecurityNote))
+            SignalSourceText.Text = (SignalSourceText.Text + "  ⚠").Trim();
+        SignalSourceText.ToolTip = s.Modem?.SecurityNote.Length > 0 ? s.Modem.SecurityNote : null;
+
         // ── حکم کیفیت ──
         double sinr = lte?.Sinr ?? double.NaN;
         if (hasLte)
@@ -820,6 +830,12 @@ public partial class MainWindow : Window
         if (!string.IsNullOrEmpty(s.Modem?.WanIp)) parts.Add("WAN: " + s.Modem!.WanIp);
         if (s.Modem?.ConnectedDevices is int dc && dc >= 0) parts.Add($"دستگاه: {dc}");
         if (hasLte && lte!.SignalPct >= 0) parts.Add($"قدرت: {lte.SignalPct}%");
+        if (!string.IsNullOrEmpty(s.Modem?.Scc)) parts.Add(s.Modem!.Scc);
+        if (!string.IsNullOrEmpty(s.Modem?.RadioExtra)) parts.Add(s.Modem!.RadioExtra);
+        if (s.Modem is { MonthGb: >= 0 } && !double.IsNaN(s.Modem.MonthGb))
+            parts.Add($"مصرف ماه (مودم): {s.Modem.MonthGb:0.##} GB");
+        if (s.Modem is { DlRate: >= 0 } && !double.IsNaN(s.Modem.DlRate) && s.Modem.DlRate > 0)
+            parts.Add($"اکنون ↓ {FmtRate(s.Modem.DlRate)} / ↑ {FmtRate(s.Modem.UlRate)}");
         ModemInfoText.Text = string.Join("  ·  ", parts);
 
         DrawSignalTrend(s.SignalHistory);
@@ -842,6 +858,14 @@ public partial class MainWindow : Window
     };
 
     private const string EM_DASH = "—";
+
+    private static string FmtRate(double bytesPerSec)
+    {
+        if (double.IsNaN(bytesPerSec) || bytesPerSec < 0) return EM_DASH;
+        if (bytesPerSec >= 1_048_576) return $"{bytesPerSec / 1_048_576:0.##} MB/s";
+        if (bytesPerSec >= 1024) return $"{bytesPerSec / 1024:0.#} KB/s";
+        return $"{bytesPerSec:0} B/s";
+    }
 
     private static Color PctColor(int pct) => QualityColor(LocalNet.QualityOf(new LinkSignal { SignalPct = pct }));
 

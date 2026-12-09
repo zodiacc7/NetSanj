@@ -77,6 +77,10 @@ internal static class Program
         await Test("Local: اطلاعات مودم (مدل/فرم‌ور/WAN/دستگاه‌ها)", ModemInfoParsing);
         await Test("Local: صفحه‌ی مودم با پاسخ 401 هم «زنده» حساب می‌شود", ModemPageHttp);
         await Test("Local: خواندن کامل سیگنال از سرور مودم (ReadModemAsync)", ModemReadFromPage);
+        await Test("MCI: پارس RSRP/RSRQ/SINR/باند از wirelessstatus.cgi", MciRadioParsing);
+        await Test("MCI: NONE→NaN، PLMN→اپراتور، فرکانس→باند", MciValueParsing);
+        await Test("MCI: سطح سیگنال، اطلاعات سیستم، مصرف و سرعت", MciStatsParsing);
+        await Test("MCI: تشخیص دستگاه و مقاومت در برابر XML خراب", MciDetection);
 
         Console.WriteLine("──────────────────────────────────────────────");
         TestKit.WriteReport(_report);
@@ -948,6 +952,142 @@ internal static class Program
         var (dead, deadStats) = await LocalNet.ReadModemAsync("127.0.0.1", 1, "", "", null, 900);
         Assert(dead.SignalPct < 0, "closed port must not invent a signal");
         Assert(!deadStats.Readable, "closed port not readable");
+    }
+
+    // ───────────── درایور MCI LT643 (CGI + XML) ─────────────
+
+    private const string MciWirelessXml = @"<?xml version=""1.0"" encoding=""UTF-8"" ?>
+<xml>
+  <sess_stok>abc123</sess_stok>
+  <wireless>
+    <interPLMN>432-11</interPLMN>
+    <interFrequency>3500</interFrequency>
+    <interULFrequency>3500</interULFrequency>
+    <interBand>42</interBand>
+    <interBandwidth>20</interBandwidth>
+    <interEARFCN>40390</interEARFCN>
+    <interCellid>1234567</interCellid>
+    <interpci>301</interpci>
+    <interrsrp>-97</interrsrp>
+    <interrsrq>-12</interrsrq>
+    <interrssi>-68</interrssi>
+    <intersinr>4.5</intersinr>
+    <intercinr>6</intercinr>
+    <intercqi>7</intercqi>
+    <interTDDFDD>TDD</interTDDFDD>
+    <ue_state>Connected</ue_state>
+    <SCC_RSRP>-102</SCC_RSRP>
+    <SCC_PCI>77</SCC_PCI>
+  </wireless>
+</xml>";
+
+    private const string MciTopIconsXml = @"<?xml version=""1.0""?>
+<xml><topIcons><SigalData>5</SigalData><lte_status>Connected</lte_status>
+<lan_ip>192.168.0.1</lan_ip><NoSimState>0</NoSimState><PinData>0</PinData></topIcons></xml>";
+
+    private const string MciSysInfoXml = @"<?xml version=""1.0""?>
+<xml><sysinfo><fw_ver>B7243QT 3.1.4</fw_ver><uptime>2d 03:14:09</uptime>
+<lte_fw>GDM7243QT_R1.0</lte_fw><product_model>EG3013TW</product_model>
+<mb_sn>SN0123456789</mb_sn><imestr>860000000000001</imestr>
+<NVM_BAND_SUPPORT>1,3,8,40,42</NVM_BAND_SUPPORT><lte_status>Connected</lte_status></sysinfo></xml>";
+
+    private const string MciThroughputXml = @"<?xml version=""1.0""?>
+<xml><netratelist><dl_rate>786432</dl_rate><ul_rate>2048</ul_rate>
+<rxb>1073741824</rxb><txb>52428800</txb></netratelist></xml>";
+
+    private const string MciNetStatXml = @"<?xml version=""1.0""?>
+<xml><total_month_1>0.5</total_month_1><total_month_2>1.25</total_month_2>
+<total_month_11>3.0</total_month_11><total_month_12>12.75</total_month_12></xml>";
+
+    private static Task MciRadioParsing()
+    {
+        var sig = new LinkSignal { Enabled = true, Kind = "Lte" };
+        var stats = new ModemStats();
+        LocalNet.ParseMciWireless(MciWirelessXml, sig, stats);
+
+        Assert(Math.Abs(sig.Rsrp - (-97)) < 0.01, "rsrp=" + sig.Rsrp);
+        Assert(Math.Abs(sig.Rsrq - (-12)) < 0.01, "rsrq=" + sig.Rsrq);
+        Assert(Math.Abs(sig.Sinr - 4.5) < 0.01, "sinr=" + sig.Sinr);
+        Assert(Math.Abs(sig.RssiDbm - (-68)) < 0.01, "rssi=" + sig.RssiDbm);
+        Assert(sig.Band == 42, "band=" + sig.Band);
+        Assert(sig.NetworkType == "TD-LTE", "net=" + sig.NetworkType);
+        Assert(sig.Operator.Contains("MCI"), "op=" + sig.Operator);
+        Assert(stats.Plmn == "432-11", "plmn=" + stats.Plmn);
+        Assert(sig.SignalPct is > 40 and < 50, "pct=" + sig.SignalPct);
+        Assert(LocalNet.QualityOf(sig) == LocalNet.RadioQuality.Fair, "quality=" + LocalNet.QualityOf(sig));
+        Assert(stats.Scc.Contains("77"), "scc=" + stats.Scc);
+        Assert(stats.RadioExtra.Contains("DL 3500"), "extra=" + stats.RadioExtra);
+        Assert(stats.UeState == "Connected", "ue=" + stats.UeState);
+        Assert(sig.Source == "MCI LT643 API", "source=" + sig.Source);
+        return Task.CompletedTask;
+    }
+
+    private static Task MciValueParsing()
+    {
+        // NONE باید NaN شود، نه صفر (باگ رایج: RSRP=NONE به‌عنوان ۰٪ تفسیر شود)
+        Assert(double.IsNaN(LocalNet.MciNum(LocalNet.MciValue(MciWirelessXml, "not_there"))), "missing tag must be NaN");
+        const string noneXml = "<xml><wireless><interrsrp>NONE</interrsrp><intersinr>-</intersinr></wireless></xml>";
+        Assert(double.IsNaN(LocalNet.MciNum(LocalNet.MciValue(noneXml, "interrsrp"))), "NONE → NaN");
+        Assert(double.IsNaN(LocalNet.MciNum(LocalNet.MciValue(noneXml, "intersinr"))), "- → NaN");
+
+        // مقدارهای دارای واحد
+        Assert(Math.Abs(LocalNet.MciNum("-92 dBm") - (-92)) < 0.01, "unit suffix");
+        Assert(Math.Abs(LocalNet.MciNum("−97") - (-97)) < 0.01, "unicode minus");
+        Assert(Math.Abs(LocalNet.MciNum("12.75") - 12.75) < 0.001, "decimal");
+
+        // PLMN → نام اپراتور
+        Assert(LocalNet.MciOperator("432-11").Contains("MCI"), "432-11");
+        Assert(LocalNet.MciOperator("43211").Contains("MCI"), "43211 بدون خط تیره");
+        Assert(LocalNet.MciOperator("432-35").Contains("Irancell"), "432-35");
+        Assert(LocalNet.MciOperator("999-99") == "999-99", "ناشناخته باید پارس بماند");
+
+        // فرکانس → باند
+        Assert(LocalNet.MciBandFromFrequency(3500) == 42, "3500 → B42");
+        Assert(LocalNet.MciBandFromFrequency(2600) == 41, "2600 → B41");
+        Assert(LocalNet.MciBandFromFrequency(1800) == 3, "1800 → B3");
+        Assert(LocalNet.MciBandFromFrequency(1) == -1, "محدوده نامعلوم");
+        return Task.CompletedTask;
+    }
+
+    private static Task MciStatsParsing()
+    {
+        var sig = new LinkSignal { Enabled = true, Kind = "Lte" };
+        var stats = new ModemStats();
+
+        LocalNet.ParseMciTopIcons(MciTopIconsXml, sig, stats);
+        Assert(stats.SignalLevel == 5, "level=" + stats.SignalLevel);
+        Assert(sig.Bars == 4, "bars=" + sig.Bars);          // ۵ از ۷ → ۴ از ۵
+        Assert(sig.SignalPct is > 65 and < 75, "pct=" + sig.SignalPct);
+        Assert(stats.WanIp == "192.168.0.1", "lan=" + stats.WanIp);
+
+        LocalNet.ParseMciSysInfo(MciSysInfoXml, stats);
+        Assert(stats.Model == "EG3013TW", "model=" + stats.Model);
+        Assert(stats.Firmware.Contains("3.1.4"), "fw=" + stats.Firmware);
+        Assert(stats.Imei == "860000000000001", "imei=" + stats.Imei);
+        Assert(stats.SupportedBands.Contains("42"), "bands=" + stats.SupportedBands);
+        Assert(stats.LteFirmware.Contains("GDM7243"), "ltefw=" + stats.LteFirmware);
+
+        LocalNet.ParseMciThroughput(MciThroughputXml, stats);
+        Assert(Math.Abs(stats.DlRate - 786432) < 1, "dl=" + stats.DlRate);
+        Assert(Math.Abs(stats.RxTotal - 1073741824) < 1, "rx=" + stats.RxTotal);
+
+        LocalNet.ParseMciNetStat(MciNetStatXml, stats);
+        Assert(Math.Abs(stats.MonthGb - 12.75) < 0.01, "month=" + stats.MonthGb);
+        Assert(Math.Abs(stats.YearGb - 17.5) < 0.01, "year=" + stats.YearGb);
+        return Task.CompletedTask;
+    }
+
+    private static Task MciDetection()
+    {
+        // صفحه‌ی لاگین HTML مودم MCI: نباید XML تشخیص داده شود
+        Assert(!LocalNet.LooksLikeMciXml("<html><body><form>Password</form></body></html>", "topIcons"), "login page is not MCI XML");
+        Assert(LocalNet.LooksLikeMciXml(MciTopIconsXml, "topIcons"), "topicons must be recognized");
+        // XML خراب نباید استثنا بدهد
+        Assert(double.IsNaN(LocalNet.MciNum(LocalNet.MciValue("<xml><a>5</a>", "b"))), "broken xml must not throw");
+        var broken = new LinkSignal { Enabled = true, Kind = "Lte" };
+        LocalNet.ParseMciWireless("<xml><wireless><interrsrp>", broken, new ModemStats());
+        Assert(broken.SignalPct < 0, "broken xml must not invent signal");
+        return Task.CompletedTask;
     }
 
     private static async Task ModemPageHttp()
