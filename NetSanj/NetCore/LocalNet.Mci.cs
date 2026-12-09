@@ -521,9 +521,9 @@ public static partial class LocalNet
         bool httpsFirst = true)
     {
         var diag = new ModemDiagnostic { MciDetected = false };
-        var (sig, stats) = await ReadMciCoreAsync(host, port, user, pass, timeoutMs, ct, httpsFirst, diag);
+        var r = await ReadMciCoreAsync(host, port, user, pass, timeoutMs, ct, httpsFirst, diag);
         Diag = diag;
-        return (sig, stats);
+        return r;
     }
 
     private static ModemDiagnostic? _diag;
