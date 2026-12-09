@@ -85,6 +85,8 @@ internal static class Program
         await Test("MCI: صفحه‌ی ورود/303 و حدس سازنده", MciLoginPageDetection);
         await Test("MCI: توصیف پاسخ و تشخیص داده‌ی سیگنال در کاوش", MciDescribeAndSignalDetection);
         await Test("MCI: تشخیص وب‌سرور catch-all (همه = صفحهٔ ورود)", MciCatchAllDetection);
+        await Test("MCI: جریان ورود پنل (login_stok + حالت‌های رمز)", MciPanelLoginFlow);
+        await Test("MCI: صفحهٔ ورود این فریم‌ور فرم HTML ندارد", MciLoginPageHasNoForm);
 
         Console.WriteLine("──────────────────────────────────────────────");
         TestKit.WriteReport(_report);
@@ -1106,6 +1108,47 @@ internal static class Program
         Assert(LocalNet.VendorHint("<html><body>hi</body></html>") == "", "بدون نشانه → خالی");
         return Task.CompletedTask;
     }
+
+    private static Task MciPanelLoginFlow()
+    {
+        // استخراج توکن از پاسخ XML مودم (همان چیزی که getLoginStok برمی‌گرداند)
+        Assert(LocalNet.MciValue("<?xml version=\"1.0\"?><xml><login_stok>ABC123</login_stok></xml>",
+                   "login_stok") == "ABC123", "login_stok extraction");
+
+        // حالت‌های رمز: متن ساده + MD5 (۳۲ کاراکتر hex) + SHA-256 (۶۴ کاراکتر)
+        var cands = LocalNet.PasswordCandidates("admin").ToList();
+        Assert(cands.Count >= 3, "must try several encodings, got " + cands.Count);
+        Assert(cands[0].value == "admin", "plaintext first");
+        Assert(cands[0].value != cands[1].value, "md5 differs from plaintext");
+
+        string md5 = LocalNet.Md5Hex("admin");
+        Assert(md5.Length == 32 && md5.All(c => "0123456789abcdef".Contains(c)), "md5 hex: " + md5);
+        Assert(md5 == "21232f297a57a5a743894a0e4a801fc3", "md5(admin) known value, got " + md5);
+        string sha = LocalNet.Sha256Hex("admin");
+        Assert(sha.Length == 64, "sha256 length: " + sha.Length);
+        Assert(sha == "8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918",
+            "sha256(admin) known value");
+        return Task.CompletedTask;
+    }
+
+    private static Task MciLoginPageHasNoForm()
+    {
+        // ← دقیقاً صفحه‌ای که کاربر فرستاد: input با id دارند ولی name ندارند و form وجود ندارد
+        const string realPage = @"<html><head><meta name=""page"" content=""Login"" /><meta name=""stok"" content="""" />
+<title>4G LTE WiFi Router</title></head><body>
+<div class=""login_btn"" onclick=""getLoginStok()"">Login</div>
+<input type=""text"" id=""input_URN"" maxlength=""32"" placeholder=""Username"">
+<input type=""password"" id=""input_PWD"" maxlength=""32"" placeholder=""Password"">
+<script src=""js/enc.js""></script></body></html>";
+
+        Assert(LocalNet.LooksLikeHtmlLogin(realPage), "password input must be detected");
+        Assert(!realPage.Contains("<form", StringComparison.OrdinalIgnoreCase), "this page has no <form>");
+        // و به همین دلیل لاگین فرم‌محور جواب نمی‌دهد؛ مسیر login.cgi لازم است
+        Assert(!System.Text.RegularExpressions.Regex.IsMatch(realPage, @"<input[^>]+name=", System.Text.RegularExpressions.RegexOptions.IgnoreCase),
+            "inputs have no name attribute — form-based login cannot work");
+        return Task.CompletedTask;
+    }
+
 
     private static Task MciCatchAllDetection()
     {

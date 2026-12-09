@@ -158,6 +158,234 @@ public static partial class LocalNet
         await System.IO.File.WriteAllTextAsync(file, page.body, ct);
 
         // خلاصهٔ چیزهای مهم را هم کنارش بگذار
+        // اسکریپت‌هایی که نحوهٔ رمزنگاری رمز را مشخص می‌کنند
+        var scripts = System.Text.RegularExpressions.Regex.Matches(page.body,
+                "<script[^>]+src=[\"']([^\"']+)[\"']", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+            .Select(m => m.Groups[1].Value).ToList();
+        foreach (var src in scripts.Where(x => x.Contains("enc", StringComparison.OrdinalIgnoreCase)
+                                            || x.Contains("ajaxbasic", StringComparison.OrdinalIgnoreCase)
+                                            || x.Contains("cpe_basic", StringComparison.OrdinalIgnoreCase)))
+        {
+            string url = src.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                ? src
+                : b + "/" + src.TrimStart('.', '/');
+            var js = await SendAsync(http, HttpMethod.Get, url, null, "", ct);
+            if (!js.ok || js.body.Length == 0) continue;
+            string safe = System.IO.Path.GetFileName(src.Replace('/', '_'));
+            await System.IO.File.WriteAllTextAsync(
+                System.IO.Path.Combine(dir, "modem-" + safe), js.body, ct);
+        }
+
+        var notes = new StringBuilder();
+        notes.AppendLine("address: " + b);
+        notes.AppendLine("http: " + page.code + " · " + page.body.Length + " bytes");
+        notes.AppendLine("title: " + System.Text.RegularExpressions.Regex.Match(page.body,
+            "<title[^>]*>([^<]*)</title>", System.Text.RegularExpressions.RegexOptions.IgnoreCase).Groups[1].Value);
+        notes.AppendLine("has-form: " + page.body.Contains("<form", StringComparison.OrdinalIgnoreCase));
+        notes.AppendLine("has-password-input: " + LooksLikeHtmlLogin(page.body));
+        notes.AppendLine("scripts: " + string.Join(", ", System.Text.RegularExpressions.Regex.Matches(page.body,
+            "<script[^>]+src=[\"']([^\"']+)[\"']", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+            .Select(m => m.Groups[1].Value).Take(12)));
+        matches_reset(notes, page.body);
+        await System.IO.File.WriteAllTextAsync(file + ".txt", notes.ToString(), ct);
+        return file;
+    }
+
+    private static void matches_reset(StringBuilder notes, string html)
+    {
+        foreach (var key in new[] { "rand_PWD", "rsa", "md5", "sha", "encrypt", "login.cgi", "getLoginStok", "goform", "cgi-bin" })
+            if (html.Contains(key, StringComparison.OrdinalIgnoreCase))
+                notes.AppendLine("mentions: " + key);
+    }
+
+    /// <summary>
+    /// لاگین پنل وب. این فریم‌ور فرم HTML ندارد؛ صفحه می‌گوید:
+    ///   XHRGet  ./cgi-bin/login.cgi?Command=getLoginStok  → &lt;login_stok&gt;
+    ///   XHRPost ./cgi-bin/login.cgi   Command=setUserCheck&amp;input_URN=..&amp;rand_PWD=..
+    ///   XHRPost ./cgi-bin/login.cgi   Command=setLOGINvalue&amp;input_URN=..&amp;rand_PWD=..
+    /// و رمز را با <c>RSA.encryptByDefaultKey</c> از <c>js/enc.js</c> می‌فرستد.
+    /// چون محتوای enc.js را نمی‌دانیم، هر سه حالت رایج را امتحان می‌کنیم: متن ساده، MD5، SHA-256.
+    /// </summary>
+    public static async Task<(bool ok, string note)> PanelLoginAsync(
+        HttpClient http, string baseUrl, string user, string pass, int timeoutMs, CancellationToken ct,
+        ModemDiagnostic? diag = null)
+    {
+        // ۱) توکن لاگین
+        var stokRes = await SendAsync(http, HttpMethod.Get,
+            baseUrl + "/cgi-bin/login.cgi?Command=getLoginStok", null, "", ct);
+        string stok = MciValue(stokRes.body, "login_stok");
+        if (!stokRes.ok || stok.Length == 0)
+        {
+            diag?.Add(false, "getLoginStok", stokRes.ok
+                ? "HTTP " + stokRes.code + " · " + Describe(stokRes.body) + " — توکن ندارد"
+                : "بدون پاسخ (" + stokRes.err + ")");
+            return (false, "توکن ورود (login_stok) از مودم نیامد");
+        }
+        diag?.Add(true, "getLoginStok", "توکن ورود دریافت شد");
+
+        // ۲) حالت‌های رمز: هر کدام که مودم قبول کند
+        foreach (var (label, encoded) in PasswordCandidates(pass))
+        {
+            string checkForm = "Command=setUserCheck&input_URN=" + Uri.EscapeDataString(user) +
+                               "&rand_PWD=" + Uri.EscapeDataString(encoded);
+            var check = await SendAsync(http, HttpMethod.Post, baseUrl + "/cgi-bin/login.cgi",
+                checkForm, stok, ct);
+            string state = MciValue(check.body, "state");
+
+            if (state == "4")
+            {
+                diag?.Add(false, "setUserCheck (" + label + ")", "رمز پذیرفته نشد (state=4)");
+                continue;                       // حالت بعدی رمز
+            }
+            if (state is "2" or "3")
+            {
+                // کاربر دیگری وارد است؛ مودم عمداً اجازه نمی‌دهد تا او logout شود
+                diag?.Add(false, "setUserCheck (" + label + ")",
+                    state == "2" ? "کاربر دیگری از پنل استفاده می‌کند (state=2) — یکی از نشست‌ها را ببندید" :
+                                   "ادمین از قبل وارد شده (state=3) — ابتدا از پنل خارج شوید");
+                return (false, state == "2" ? "کاربر دیگری وارد پنل است" : "ادمین از قبل وارد است");
+            }
+            if (state != "1")
+            {
+                diag?.Add(false, "setUserCheck (" + label + ")",
+                    "پاسخ نامنتظره: " + (state.Length > 0 ? "state=" + state : Describe(check.body)));
+                continue;
+            }
+
+            diag?.Add(true, "setUserCheck (" + label + ")", "رمز پذیرفته شد");
+
+            // ۳) ورود نهایی
+            var login = await SendAsync(http, HttpMethod.Post, baseUrl + "/cgi-bin/login.cgi",
+                "Command=setLOGINvalue&input_URN=" + Uri.EscapeDataString(user) +
+                "&rand_PWD=" + Uri.EscapeDataString(encoded), stok, ct);
+            string final = MciValue(login.body, "state");
+            if (final.Length > 0 && final != "1")
+            {
+                diag?.Add(false, "setLOGINvalue", "ورود رد شد (state=" + final + ")");
+                continue;
+            }
+            diag?.Add(true, "setLOGINvalue", "ورود کامل شد");
+            return (true, "ورود موفق (رمز " + label + ")");
+        }
+
+        return (false, "رمز با هیچ‌کدام از حالت‌های موجود پذیرفته نشد");
+    }
+
+    /// <summary>
+    /// حالت‌های رمز که ممکن است این فریم‌ور انتظار داشته باشد.
+    /// enc.js روی بعضی بیلدها هویت است (متن ساده) و روی بعضی MD5/SHA — همه را به ترتیب امتحان می‌کنیم.
+    /// </summary>
+    public static IEnumerable<(string label, string value)> PasswordCandidates(string pass)
+    {
+        yield return ("متن ساده", pass);
+        yield return ("MD5", Md5Hex(pass));
+        yield return ("SHA-256", Sha256Hex(pass));
+        if (pass.Length == 0) yield break;
+        yield return ("MD5 بزرگ", Md5Hex(pass).ToUpperInvariant());
+    }
+
+    public static string Md5Hex(string s) =>
+        Convert.ToHexString(System.Security.Cryptography.MD5.HashData(Encoding.UTF8.GetBytes(s))).ToLowerInvariant();
+
+    public static string Sha256Hex(string s) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(s))).ToLowerInvariant();
+
+    /// <summary>لاگین قدیمیِ مبتنی بر فرم HTML (برای فریم‌ورهای دیگر نگه داشته شد)</summary>
+    public static async Task<(bool ok, string note)> HtmlLoginAsync(
+        HttpClient http, string baseUrl, string user, string pass, int timeoutMs, CancellationToken ct)
+    {
+        var page = await SendAsync(http, HttpMethod.Get, baseUrl + "/", null, "", ct);
+        if (!page.ok) return (false, "صفحهٔ ورود باز نشد (" + page.err + ")");
+
+        string html = page.body;
+        string formAction = "/";
+        string method = "POST";
+
+        var form = System.Text.RegularExpressions.Regex.Match(html,
+            "<form[^>]*>", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(300));
+        if (form.Success)
+        {
+            var a = System.Text.RegularExpressions.Regex.Match(form.Value, "action\\s*=\\s*[\"']([^\"']*)[\"']",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200));
+            if (a.Success && a.Groups[1].Value.Length > 0) formAction = a.Groups[1].Value;
+            var m = System.Text.RegularExpressions.Regex.Match(form.Value, "method\\s*=\\s*[\"']?([a-zA-Z]+)",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200));
+            if (m.Success) method = m.Groups[1].Value.ToUpperInvariant();
+        }
+
+        var fields = new List<(string name, string value)>();
+        string passField = "";
+        string userField = "";
+
+        foreach (System.Text.RegularExpressions.Match inp in System.Text.RegularExpressions.Regex.Matches(html,
+                     "<input[^>]*>", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+        {
+            string tag = inp.Value;
+            string Attr(string n)
+            {
+                var mm = System.Text.RegularExpressions.Regex.Match(tag, n + "\\s*=\\s*[\"']([^\"']*)[\"']",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                return mm.Success ? mm.Groups[1].Value : "";
+            }
+            string name = Attr("name");
+            if (name.Length == 0) continue;
+            string type = Attr("type").ToLowerInvariant();
+            string val = Attr("value");
+
+            if (type == "password") { passField = name; fields.Add((name, pass)); }
+            else if (type is "text" or "email" or "tel" or "") { if (userField.Length == 0) userField = name; fields.Add((name, user)); }
+            else fields.Add((name, val));
+        }
+
+        if (passField.Length == 0)
+            return (false, "فیلد رمز در فرم پیدا نشد (این فریم‌ور فرم HTML ندارد — از مسیر login.cgi استفاده می‌شود)");
+        if (userField.Length == 0)
+            return (false, "فیلد نام کاربری در فرم پیدا نشد");
+
+        string body = string.Join("&", fields.Select(f =>
+            Uri.EscapeDataString(f.name) + "=" + Uri.EscapeDataString(f.value)));
+
+        string url = formAction.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+            ? formAction
+            : baseUrl + (formAction.StartsWith("/") ? formAction : "/" + formAction);
+
+        var res = method == "GET"
+            ? await SendAsync(http, HttpMethod.Get, url + (url.Contains('?') ? "&" : "?") + body, null, "", ct)
+            : await SendAsync(http, HttpMethod.Post, url, body, "", ct);
+
+        if (!res.ok) return (false, "درخواست ورود بی‌پاسخ ماند (" + res.err + ")");
+        if (LooksLikeHtmlLogin(res.body))
+            return (false, "HTTP " + res.code + " — همان صفحهٔ ورود برگشت (رمز یا نام فیلدها درست نبود)");
+
+        return (true, "HTTP " + res.code + " · " + Describe(res.body));
+    }
+
+    /// <summary>
+    /// صفحهٔ ورود را ذخیره می‌کند تا بفهمیم ورودش چطور کار می‌کند (فرم ساده؟ جاوااسکریپت/هش؟).
+    /// خروجی: مسیر فایل ذخیره‌شده. فقط برای عیب‌یابی — هیچ رمزی در آن نیست، فقط HTML صفحه.
+    /// </summary>
+    public static async Task<string> SaveLoginPageAsync(
+        string host, int port, bool httpsFirst, int timeoutMs, CancellationToken ct = default)
+    {
+        string scheme = httpsFirst ? "https" : "http";
+        string b = $"{scheme}://{host}:{port}";
+        using var http = NewClient(new CookieContainer(), timeoutMs);
+
+        var page = await SendAsync(http, HttpMethod.Get, b + "/", null, "", ct);
+        if (!page.ok && scheme == "https")
+        {
+            b = $"http://{host}:{port}";
+            page = await SendAsync(http, HttpMethod.Get, b + "/", null, "", ct);
+        }
+        if (!page.ok) throw new InvalidOperationException("صفحه باز نشد: " + page.err);
+
+        string dir = System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "NetSanj");
+        System.IO.Directory.CreateDirectory(dir);
+        string file = System.IO.Path.Combine(dir, "modem-login.html");
+        await System.IO.File.WriteAllTextAsync(file, page.body, ct);
+
+        // خلاصهٔ چیزهای مهم را هم کنارش بگذار
         var notes = new StringBuilder();
         notes.AppendLine("address: " + b);
         notes.AppendLine("http: " + page.code + " · " + page.body.Length + " bytes");
@@ -271,9 +499,10 @@ public static partial class LocalNet
         bool loggedIn = false;
         if (user.Length > 0 && pass.Length > 0)
         {
-            var login = await HtmlLoginAsync(http, b, user, pass, 2200, ct);
+            var login = await PanelLoginAsync(http, b, user, pass, 2200, ct, diag);
             loggedIn = login.ok;
-            diag.Add(loggedIn, "ورود به پنل", login.note);
+            if (!loggedIn && !diag.Lines.Any(l => l.Contains("setUserCheck")))
+                diag.Add(false, "ورود به پنل", login.note);
             if (!loggedIn)
                 diag.Add(false, "بدون ورود، کاوش معنی ندارد",
                     "این وب‌سرور هر آدرسی را به صفحهٔ ورود برمی‌گرداند (catch-all) — اول باید ورود موفق شود");
@@ -1083,7 +1312,9 @@ public static partial class LocalNet
             diag.Add("— کاوش endpointهای API —");
             await ProbeEndpointsAsync(host.Trim(), port, httpsFirst, diag, ct, user, pass);
             diag.Ok = diag.Lines.Any(l => l.Contains("★"));
-            bool loginFailed = diag.Lines.Any(l => l.Contains("همان صفحهٔ ورود") || l.Contains("بدون ورود، کاوش معنی ندارد"));
+            bool loginFailed = diag.Lines.Any(l =>
+                l.Contains("همان صفحهٔ ورود") || l.Contains("بدون ورود، کاوش معنی ندارد") ||
+                l.Contains("setUserCheck") || l.Contains("login_stok") || l.Contains("ورود"));
             diag.Summary = diag.Ok
                 ? "مسیرهایی پیدا شد که داده‌ی سیگنال دارند (خطوط ★) — همین‌ها را برایم بفرستید"
                 : loginFailed
