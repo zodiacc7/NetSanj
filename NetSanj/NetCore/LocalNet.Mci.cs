@@ -223,9 +223,16 @@ public static partial class LocalNet
         }
         diag?.Add(true, "getLoginStok", "توکن ورود دریافت شد");
 
-        // ۲) حالت‌های رمز: هر کدام که مودم قبول کند
+        // ۲) حالت‌های رمز: حداکثر ۲ تلاش — مودم بعد از ۳ ورود ناموفق ۳ دقیقه قفل می‌کند
+        int attempts = 0;
         foreach (var (label, encoded) in PasswordCandidates(pass))
         {
+            if (attempts >= MaxPasswordAttempts)
+            {
+                diag?.Add(false, "توقف عمدی", $"بیش از {MaxPasswordAttempts} حالت رمز امتحان نمی‌کنیم تا مودم قفل نشود");
+                break;
+            }
+            attempts++;
             string checkForm = "Command=setUserCheck&input_URN=" + Uri.EscapeDataString(user) +
                                "&rand_PWD=" + Uri.EscapeDataString(encoded);
             var check = await SendAsync(http, HttpMethod.Post, baseUrl + "/cgi-bin/login.cgi",
@@ -235,6 +242,9 @@ public static partial class LocalNet
             if (state == "4")
             {
                 diag?.Add(false, "setUserCheck (" + label + ")", "رمز پذیرفته نشد (state=4)");
+                if (attempts >= MaxPasswordAttempts)
+                    diag?.Add(false, "حد تلاش", "مودم بعد از ۳ ورود ناموفق ۳ دقیقه قفل می‌کند؛ دست نگه می‌داریم" +
+                        " — رمز پنل را در مرورگر بررسی کنید");
                 continue;                       // حالت بعدی رمز
             }
             if (state is "2" or "3")
@@ -275,14 +285,22 @@ public static partial class LocalNet
     /// حالت‌های رمز که ممکن است این فریم‌ور انتظار داشته باشد.
     /// enc.js روی بعضی بیلدها هویت است (متن ساده) و روی بعضی MD5/SHA — همه را به ترتیب امتحان می‌کنیم.
     /// </summary>
+    /// <summary>
+    /// حالت‌های رمز به ترتیب احتمال. <b>حداکثر ۲ تا</b> امتحان می‌شود، چون مودم بعد از ۳ ورود
+    /// ناموفق ۳ دقیقه قفل می‌کند و نباید خودمان باعث قفل شویم.
+    /// در این خانواده فریم‌ور (همان ajaxbasic.js/enc.js مودم MCI) معمولاً متن ساده است.
+    /// </summary>
     public static IEnumerable<(string label, string value)> PasswordCandidates(string pass)
     {
         yield return ("متن ساده", pass);
+        if (pass.Length == 0) yield break;
         yield return ("MD5", Md5Hex(pass));
         yield return ("SHA-256", Sha256Hex(pass));
-        if (pass.Length == 0) yield break;
         yield return ("MD5 بزرگ", Md5Hex(pass).ToUpperInvariant());
     }
+
+    /// <summary>حداکثر تعداد تلاش رمز در یک اجرا — برای احترام به قفل ۳-تلاشی مودم</summary>
+    public const int MaxPasswordAttempts = 2;
 
     public static string Md5Hex(string s) =>
         Convert.ToHexString(System.Security.Cryptography.MD5.HashData(Encoding.UTF8.GetBytes(s))).ToLowerInvariant();

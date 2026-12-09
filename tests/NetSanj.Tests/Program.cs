@@ -1117,7 +1117,9 @@ internal static class Program
 
         // حالت‌های رمز: متن ساده + MD5 (۳۲ کاراکتر hex) + SHA-256 (۶۴ کاراکتر)
         var cands = LocalNet.PasswordCandidates("admin").ToList();
-        Assert(cands.Count >= 3, "must try several encodings, got " + cands.Count);
+        Assert(cands.Count >= 3, "must know several encodings, got " + cands.Count);
+        // اما در عمل حداکثر ۲ تلاش می‌کنیم تا قفل ۳-تلاشی مودم فعال نشود
+        Assert(LocalNet.MaxPasswordAttempts == 2, "lockout safety: max 2 attempts, got " + LocalNet.MaxPasswordAttempts);
         Assert(cands[0].value == "admin", "plaintext first");
         Assert(cands[0].value != cands[1].value, "md5 differs from plaintext");
 
