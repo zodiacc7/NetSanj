@@ -133,16 +133,155 @@ public static partial class LocalNet
     }
 
     /// <summary>
+    /// صفحهٔ ورود را ذخیره می‌کند تا بفهمیم ورودش چطور کار می‌کند (فرم ساده؟ جاوااسکریپت/هش؟).
+    /// خروجی: مسیر فایل ذخیره‌شده. فقط برای عیب‌یابی — هیچ رمزی در آن نیست، فقط HTML صفحه.
+    /// </summary>
+    public static async Task<string> SaveLoginPageAsync(
+        string host, int port, bool httpsFirst, int timeoutMs, CancellationToken ct = default)
+    {
+        string scheme = httpsFirst ? "https" : "http";
+        string b = $"{scheme}://{host}:{port}";
+        using var http = NewClient(new CookieContainer(), timeoutMs);
+
+        var page = await SendAsync(http, HttpMethod.Get, b + "/", null, "", ct);
+        if (!page.ok && scheme == "https")
+        {
+            b = $"http://{host}:{port}";
+            page = await SendAsync(http, HttpMethod.Get, b + "/", null, "", ct);
+        }
+        if (!page.ok) throw new InvalidOperationException("صفحه باز نشد: " + page.err);
+
+        string dir = System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "NetSanj");
+        System.IO.Directory.CreateDirectory(dir);
+        string file = System.IO.Path.Combine(dir, "modem-login.html");
+        await System.IO.File.WriteAllTextAsync(file, page.body, ct);
+
+        // خلاصهٔ چیزهای مهم را هم کنارش بگذار
+        var notes = new StringBuilder();
+        notes.AppendLine("address: " + b);
+        notes.AppendLine("http: " + page.code + " · " + page.body.Length + " bytes");
+        notes.AppendLine("title: " + System.Text.RegularExpressions.Regex.Match(page.body,
+            "<title[^>]*>([^<]*)</title>", System.Text.RegularExpressions.RegexOptions.IgnoreCase).Groups[1].Value);
+        notes.AppendLine("has-form: " + page.body.Contains("<form", StringComparison.OrdinalIgnoreCase));
+        notes.AppendLine("has-password-input: " + LooksLikeHtmlLogin(page.body));
+        notes.AppendLine("scripts: " + string.Join(", ", System.Text.RegularExpressions.Regex.Matches(page.body,
+            "<script[^>]+src=[\"']([^\"']+)[\"']", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+            .Select(m => m.Groups[1].Value).Take(12)));
+        matches_reset(notes, page.body);
+        await System.IO.File.WriteAllTextAsync(file + ".txt", notes.ToString(), ct);
+        return file;
+    }
+
+    private static void matches_reset(StringBuilder notes, string html)
+    {
+        foreach (var key in new[] { "rand_PWD", "rsa", "md5", "sha", "encrypt", "login.cgi", "getLoginStok", "goform", "cgi-bin" })
+            if (html.Contains(key, StringComparison.OrdinalIgnoreCase))
+                notes.AppendLine("mentions: " + key);
+    }
+
+    /// <summary>
+    /// لاگینِ عمومی با HTML: فرم صفحهٔ ورود را می‌خواند (action/method/فیلدها) و همان را POST می‌کند.
+    /// برای فریم‌ورهایی که API MCI ندارند ولی پنلشان فرم معمولی است.
+    /// </summary>
+    public static async Task<(bool ok, string note)> HtmlLoginAsync(
+        HttpClient http, string baseUrl, string user, string pass, int timeoutMs, CancellationToken ct)
+    {
+        var page = await SendAsync(http, HttpMethod.Get, baseUrl + "/", null, "", ct);
+        if (!page.ok) return (false, "صفحهٔ ورود باز نشد (" + page.err + ")");
+
+        string html = page.body;
+        string formAction = "/";
+        string method = "POST";
+
+        var form = System.Text.RegularExpressions.Regex.Match(html,
+            "<form[^>]*>", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(300));
+        if (form.Success)
+        {
+            var a = System.Text.RegularExpressions.Regex.Match(form.Value, "action\\s*=\\s*[\"']([^\"']*)[\"']",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200));
+            if (a.Success && a.Groups[1].Value.Length > 0) formAction = a.Groups[1].Value;
+            var m = System.Text.RegularExpressions.Regex.Match(form.Value, "method\\s*=\\s*[\"']?([a-zA-Z]+)",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200));
+            if (m.Success) method = m.Groups[1].Value.ToUpperInvariant();
+        }
+
+        var fields = new List<(string name, string value)>();
+        string passField = "";
+        string userField = "";
+
+        foreach (System.Text.RegularExpressions.Match inp in System.Text.RegularExpressions.Regex.Matches(html,
+                     "<input[^>]*>", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+        {
+            string tag = inp.Value;
+            string Attr(string n)
+            {
+                var mm = System.Text.RegularExpressions.Regex.Match(tag, n + "\\s*=\\s*[\"']([^\"']*)[\"']",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                return mm.Success ? mm.Groups[1].Value : "";
+            }
+            string name = Attr("name");
+            if (name.Length == 0) continue;
+            string type = Attr("type").ToLowerInvariant();
+            string val = Attr("value");
+
+            if (type == "password") { passField = name; fields.Add((name, pass)); }
+            else if (type is "text" or "email" or "tel" or "") { if (userField.Length == 0) userField = name; fields.Add((name, user)); }
+            else fields.Add((name, val));
+        }
+
+        if (passField.Length == 0)
+            return (false, "فیلد رمز در فرم پیدا نشد (شاید ورود با جاوااسکریپت/هش انجام می‌شود)");
+        if (userField.Length == 0)
+            return (false, "فیلد نام کاربری در فرم پیدا نشد");
+
+        string body = string.Join("&", fields.Select(f =>
+            Uri.EscapeDataString(f.name) + "=" + Uri.EscapeDataString(f.value)));
+
+        string url = formAction.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+            ? formAction
+            : baseUrl + (formAction.StartsWith("/") ? formAction : "/" + formAction);
+
+        var res = method == "GET"
+            ? await SendAsync(http, HttpMethod.Get, url + (url.Contains('?') ? "&" : "?") + body, null, "", ct)
+            : await SendAsync(http, HttpMethod.Post, url, body, "", ct);
+
+        if (!res.ok) return (false, "درخواست ورود بی‌پاسخ ماند (" + res.err + ")");
+
+        if (LooksLikeHtmlLogin(res.body))
+            return (false, "HTTP " + res.code + " — همان صفحهٔ ورود برگشت (رمز یا نام فیلدها درست نبود)");
+
+        return (true, "HTTP " + res.code + " · " + Describe(res.body));
+    }
+
+    /// <summary>
     /// کاوش endpointها: روی فریم‌وری که API MCI را ندارد، نشان می‌دهد چه چیزی <b>هست</b>.
     /// هر مسیر با GET امتحان می‌شود و فقط نوع/کد/حجم گزارش می‌شود (بدون تغییر چیزی در مودم).
     /// ورودی/تنظیمات را دست نمی‌زند؛ فقط می‌خواند.
     /// </summary>
     public static async Task ProbeEndpointsAsync(
-        string host, int port, bool useHttps, ModemDiagnostic diag, CancellationToken ct)
+        string host, int port, bool useHttps, ModemDiagnostic diag, CancellationToken ct,
+        string user = "", string pass = "")
     {
         string scheme = useHttps ? "https" : "http";
         string b = $"{scheme}://{host}:{port}";
-        using var http = NewClient(new CookieContainer(), 2000);
+        using var http = NewClient(new CookieContainer(), 2200);
+
+        // ── اول ورود: وب‌سرور این فریم‌ور catch-all است؛ بدون نشست هر آدرسی همان صفحهٔ ورود است ──
+        bool loggedIn = false;
+        if (user.Length > 0 && pass.Length > 0)
+        {
+            var login = await HtmlLoginAsync(http, b, user, pass, 2200, ct);
+            loggedIn = login.ok;
+            diag.Add(loggedIn, "ورود به پنل", login.note);
+            if (!loggedIn)
+                diag.Add(false, "بدون ورود، کاوش معنی ندارد",
+                    "این وب‌سرور هر آدرسی را به صفحهٔ ورود برمی‌گرداند (catch-all) — اول باید ورود موفق شود");
+        }
+        else
+        {
+            diag.Add(false, "بدون نام کاربری/رمز", "کاوش بدون ورود فقط همان صفحهٔ ورود را برمی‌گرداند");
+        }
 
         (string path, string label)[] paths =
         {
@@ -169,6 +308,11 @@ public static partial class LocalNet
         };
 
         int hits = 0;
+        int stars = 0;
+        int sameAsHome = 0;
+        string homeBody = "";
+        var starPaths = new List<string>();
+
         foreach (var (path, label) in paths)
         {
             if (ct.IsCancellationRequested) break;
@@ -178,22 +322,36 @@ public static partial class LocalNet
             if (r.code >= 400 && r.code is not (401 or 403))
                 continue;
 
+            // تشخیص «همان صفحهٔ ورودِ قبلی» — این فریم‌ور catch-all است
+            bool isLogin = LooksLikeHtmlLogin(r.body);
+            if (path == "/") homeBody = r.body;
+            else if (homeBody.Length > 0 && r.body.Length == homeBody.Length && isLogin) sameAsHome++;
+
             hits++;
-            string verdict = LooksLikeHtmlLogin(r.body)
-                ? "صفحهٔ ورود"
+            string verdict = isLogin ? "صفحهٔ ورود"
                 : MciHasSignalData(r.body) ? "داده دارد ★"
                 : r.code is 401 or 403 ? "نیاز به ورود"
                 : "پاسخ داد";
-            diag.Add(r.code is 200 && verdict.Contains("★"),
-                     label + "  " + path,
-                     $"HTTP {r.code} · {Describe(r.body)} · {verdict}");
+
+            bool star = !isLogin && r.code == 200 && verdict.Contains("★");
+            if (star) { stars++; starPaths.Add(path); }
+
+            diag.Add(star, label + "  " + path,
+                $"HTTP {r.code} · {Describe(r.body)} · {verdict}");
         }
 
-        if (hits == 0)
+        // گزارشِ صادقانه: اگر همه چیز همان صفحهٔ ورود بود، نگو «۲۰ مسیر پاسخ داد»
+        if (stars == 0 && hits > 0 && sameAsHome >= Math.Max(3, hits - 2))
+            diag.Add(false, "همهٔ مسیرها = همان صفحهٔ ورود",
+                "این وب‌سرور catch-all است و ورود موفق نشد؛ کاوش بدون نشست بی‌معنی است");
+        else if (stars > 0)
+            diag.Add(true, "مسیرهای دارای داده‌ی سیگنال:",
+                string.Join("  ·  ", starPaths.Take(6)));
+        else if (hits == 0)
             diag.Add(false, "هیچ endpoint شناخته‌شده‌ای جواب نداد",
                 "فریم‌ور ناشناخته است؛ اگر پنل مودم را در مرورگر باز کردید، آدرس صفحهٔ وضعیت را بفرستید تا پشتیبانی اضافه شود");
         else
-            diag.Add(true, "کاوش تمام شد", $"{hits} مسیر پاسخ داد — هر خط ★ یعنی همان‌جا داده‌ی سیگنال هست");
+            diag.Add(true, "کاوش تمام شد", $"{hits} مسیر پاسخ داد، هیچ‌کدام داده‌ی سیگنال نداشت");
     }
 
     /// <summary>آیا این پاسخ نشانهٔ داده‌ی رادیویی دارد؟ (RSRP/SINR/سطح سیگنال)</summary>
@@ -908,7 +1066,8 @@ public static partial class LocalNet
     /// برای وقتی که فریم‌ور با MCI LT643 استاندارد فرق دارد.
     /// </summary>
     public static async Task<ModemDiagnostic> ProbeModemAsync(
-        string host, int port, bool httpsFirst, int timeoutMs, CancellationToken ct = default)
+        string host, int port, bool httpsFirst, int timeoutMs, CancellationToken ct = default,
+        string user = "", string pass = "")
     {
         var diag = new ModemDiagnostic();
         if (string.IsNullOrWhiteSpace(host))
@@ -922,11 +1081,14 @@ public static partial class LocalNet
         {
             await IdentifyAsync(host.Trim(), port, timeoutMs, diag, ct);
             diag.Add("— کاوش endpointهای API —");
-            await ProbeEndpointsAsync(host.Trim(), port, httpsFirst, diag, ct);
+            await ProbeEndpointsAsync(host.Trim(), port, httpsFirst, diag, ct, user, pass);
             diag.Ok = diag.Lines.Any(l => l.Contains("★"));
+            bool loginFailed = diag.Lines.Any(l => l.Contains("همان صفحهٔ ورود") || l.Contains("بدون ورود، کاوش معنی ندارد"));
             diag.Summary = diag.Ok
                 ? "مسیرهایی پیدا شد که داده‌ی سیگنال دارند (خطوط ★) — همین‌ها را برایم بفرستید"
-                : "هیچ مسیری داده‌ی سیگنال نداد؛ اگر پنل مودم را در مرورگر باز کردید، آدرس صفحهٔ وضعیت را بفرستید";
+                : loginFailed
+                    ? "ورود به پنل انجام نشد، پس کاوش بی‌معنی است. رمز پنل مودم را در تنظیمات بگذارید و دوباره بزنید"
+                    : "هیچ مسیری داده‌ی سیگنال نداد؛ اگر پنل مودم را در مرورگر باز کردید، آدرس صفحهٔ وضعیت را بفرستید";
         }
         catch (Exception ex)
         {

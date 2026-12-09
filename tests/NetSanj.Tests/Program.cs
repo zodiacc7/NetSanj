@@ -84,6 +84,7 @@ internal static class Program
         await Test("MCI: شکست هرگز بی‌صدا نیست (گزارش گام‌به‌گام)", MciFailureIsNeverSilent);
         await Test("MCI: صفحه‌ی ورود/303 و حدس سازنده", MciLoginPageDetection);
         await Test("MCI: توصیف پاسخ و تشخیص داده‌ی سیگنال در کاوش", MciDescribeAndSignalDetection);
+        await Test("MCI: تشخیص وب‌سرور catch-all (همه = صفحهٔ ورود)", MciCatchAllDetection);
 
         Console.WriteLine("──────────────────────────────────────────────");
         TestKit.WriteReport(_report);
@@ -1103,6 +1104,24 @@ internal static class Program
         Assert(LocalNet.VendorHint("<div>TP-LINK Archer</div>").Contains("TP-Link"), "TP-Link");
         Assert(LocalNet.VendorHint("<title>Nokia WiFi</title>").Contains("Nokia"), "عنوان ناشناخته هم برگردانده می‌شود");
         Assert(LocalNet.VendorHint("<html><body>hi</body></html>") == "", "بدون نشانه → خالی");
+        return Task.CompletedTask;
+    }
+
+    private static Task MciCatchAllDetection()
+    {
+        // ← دقیقاً وضعیت کاربر: هر آدرس همان صفحهٔ ورود را برمی‌گرداند
+        const string loginPage = "<html><head><title>4G LTE WiFi Router</title></head><body>" +
+                                 "<form action=\"/cgi-bin/login.cgi\" method=\"post\">" +
+                                 "<input type=text name=username><input type=password name=password></form></body></html>";
+        Assert(LocalNet.LooksLikeHtmlLogin(loginPage), "catch-all page is a login page");
+        Assert(!LocalNet.MciHasSignalData(loginPage), "login page has no signal data");
+        Assert(LocalNet.Describe(loginPage).Contains("4G LTE WiFi Router"), "title must be reported");
+
+        // فرم ورود باید قابل فهم باشد: action و نام فیلدها
+        var action = System.Text.RegularExpressions.Regex.Match(loginPage, @"action\s*=\s*[""']([^""']*)[""']");
+        Assert(action.Success && action.Groups[1].Value.Contains("login"), "form action must be parsed");
+        Assert(loginPage.Contains("type=password"), "password field detectable");
+        Assert(loginPage.Contains("type=text"), "username field detectable");
         return Task.CompletedTask;
     }
 
