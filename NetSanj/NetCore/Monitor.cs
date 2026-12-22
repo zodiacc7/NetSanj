@@ -134,7 +134,7 @@ public sealed class NetMonitor
             SampleCount = allSamples.Length,
             LostCount = allSamples.Count(x => !x.HasValue),
             PacketLossPct = CalculatePacketLossPct(allSamples.Length, okTimes.Count),
-            JitterMs = (CalculateJitter(cfSamples) + CalculateJitter(ggSamples)) / 2.0,
+            JitterMs = MeanAvailableJitter(CalculateJitter(cfSamples), CalculateJitter(ggSamples)),
             Ok = okTimes.Count > 0,
             AvgMs = okTimes.Count > 0 ? okTimes.Average() : -1
         };
@@ -254,7 +254,13 @@ public sealed class NetMonitor
             }
             previous = sample;
         }
-        return pairs == 0 ? 0 : sum / pairs;
+        return pairs == 0 ? double.NaN : sum / pairs;
+    }
+
+    private static double MeanAvailableJitter(params double[] values)
+    {
+        var valid = values.Where(double.IsFinite).ToArray();
+        return valid.Length == 0 ? 0 : valid.Average();
     }
 
     internal static double CalculatePacketLossPct(int total, int succeeded) =>
