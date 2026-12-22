@@ -282,6 +282,8 @@ public partial class MainWindow : Window
         ModemUserBox.Text = _settings.ModemLoginUser;
         ModemPassBox.Text = _settings.ModemLoginPass;
         SignalPathBox.Text = _settings.ModemSignalPath;
+        AutoRebootCheck.IsChecked = _settings.AutoRebootEnabled;
+        AutoRebootMinutesBox.Text = _settings.AutoRebootOutageMinutes.ToString();
 
         SoundCheck.IsChecked = _settings.SoundEnabled;
         NotifyCheck.IsChecked = _settings.NotifyEnabled;
@@ -328,6 +330,9 @@ public partial class MainWindow : Window
         _settings.ModemLoginUser = ModemUserBox.Text.Trim();
         _settings.ModemLoginPass = ModemPassBox.Text;
         _settings.ModemSignalPath = SignalPathBox.Text.Trim();
+        _settings.AutoRebootEnabled = AutoRebootCheck.IsChecked == true;
+        _settings.AutoRebootOutageMinutes = int.TryParse(AutoRebootMinutesBox.Text.Trim(), out int rebootMinutes) ? Math.Clamp(rebootMinutes, 1, 60) : 5;
+        AutoRebootMinutesBox.Text = _settings.AutoRebootOutageMinutes.ToString();
 
         _settings.SoundEnabled = SoundCheck.IsChecked == true;
         _settings.NotifyEnabled = NotifyCheck.IsChecked == true;
