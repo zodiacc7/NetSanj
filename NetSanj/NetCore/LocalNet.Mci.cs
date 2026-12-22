@@ -974,6 +974,37 @@ public static partial class LocalNet
     /// تشخیص + خواندن از مودم MCI. اگر دستگاه MCI نباشد <c>null</c> برمی‌گرداند تا مسیرهای عمومی امتحان شوند.
     /// بدون رمز، فقط سطح سیگنال (۰..۷) از topicons خوانده می‌شود — برای همین توکن نیاز نیست.
     /// </summary>
+    /// <summary>ارسال ریبوت نرم از طریق همان نشست MCI؛ هرگز RestoreDefault را فراخوانی نمی‌کند.</summary>
+    public static async Task<(bool ok, string note)> RebootMciAsync(
+        string host, int port, string user, string pass, int timeoutMs, bool httpsFirst,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(user) || string.IsNullOrEmpty(pass))
+            return (false, "آدرس یا اطلاعات ورود مودم تنظیم نشده است");
+
+        var ctx = await AcquireAsync(host, port, user, pass, timeoutMs, ct);
+        if (ctx == null)
+            return (false, MciNote.Length > 0 ? MciNote : "نشست ورود مودم برقرار نشد");
+        if (string.IsNullOrWhiteSpace(ctx.Stok))
+            return (false, "توکن X-Stok مودم دریافت نشد؛ ریبوت انجام نشد");
+
+        var result = await SendAsync(ctx.Http, HttpMethod.Post,
+            ctx.Base + "/cgi-bin/systemreboot.cgi", "Command=Reset", ctx.Stok, ct,
+            referer: ctx.Base + "/system_reboot.html", xhr: true);
+
+        // قطع ارتباط در پاسخ reboot طبیعی است؛ فقط پاسخ موفق HTTP را موفقیت قطعی می‌دانیم.
+        bool sent = result.ok && result.code is >= 200 and < 400;
+        if (!sent) return (false, "ارسال فرمان ریبوت ناموفق بود: " + result.err + " (HTTP " + result.code + ")");
+
+        lock (MciLock)
+        {
+            if (ReferenceEquals(_mci, ctx)) _mci = null;
+            _mciLastNote = "فرمان ریبوت ارسال شد";
+        }
+        ctx.Dispose();
+        return (true, "فرمان Command=Reset ارسال شد؛ قطع ارتباط مودم طبیعی است");
+    }
+
     public static async Task<(LinkSignal signal, ModemStats stats)?> ReadMciAsync(
         string host, int port, string user, string pass, int timeoutMs, CancellationToken ct = default,
         bool httpsFirst = true)
