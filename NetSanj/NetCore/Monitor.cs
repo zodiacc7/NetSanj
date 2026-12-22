@@ -659,7 +659,7 @@ public sealed class NetMonitor
         };
     }
 
-    private Transition? ProxyTransition(Snapshot snap, Snapshot prev)
+    internal Transition? ProxyTransition(Snapshot snap, Snapshot prev)
     {
         if (snap.Proxy == null || snap.Vpn == VpnStatus.Unknown) return null;
         var cur = snap.Vpn;
