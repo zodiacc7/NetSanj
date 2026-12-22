@@ -38,6 +38,8 @@ public sealed class AppSettings
     public string ModemSignalPath { get; set; } = "";    // اختیاری: مسیر JSON وضعیت (اگر مودم API دارد)
     public bool SignalHistoryEnabled { get; set; } = true;
     public bool ModemHttpsFirst { get; set; } = true;     // MCI: اول ۴۴۳ (رمز متن ساده می‌رود)
+    public bool AutoRebootEnabled { get; set; } = false;
+    public int AutoRebootOutageMinutes { get; set; } = 5;
 
     public string[] DomesticSites { get; set; } =
     {
