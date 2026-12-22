@@ -104,6 +104,9 @@ public sealed class IntlResult
     public bool Ok { get; set; }
     public double AvgMs { get; set; }
     public double JitterMs { get; set; }
+    public double PacketLossPct { get; set; }
+    public int SampleCount { get; set; }
+    public int LostCount { get; set; }
     public bool CfOk { get; set; }
     public int CfMs { get; set; }
     public bool GoogleOk { get; set; }
