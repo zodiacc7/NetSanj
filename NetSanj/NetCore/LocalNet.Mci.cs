@@ -982,7 +982,8 @@ public static partial class LocalNet
         if (string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(user) || string.IsNullOrEmpty(pass))
             return (false, "آدرس یا اطلاعات ورود مودم تنظیم نشده است");
 
-        var ctx = await AcquireAsync(host, port, user, pass, timeoutMs, ct);
+        string preferredBase = httpsFirst ? $"https://{host}:443" : $"http://{host}:{port}";
+        var ctx = await AcquireAsync(host, port, user, pass, timeoutMs, ct, preferredBase);
         if (ctx == null)
             return (false, MciNote.Length > 0 ? MciNote : "نشست ورود مودم برقرار نشد");
         if (string.IsNullOrWhiteSpace(ctx.Stok))
