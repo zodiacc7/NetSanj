@@ -577,7 +577,7 @@ public partial class MainWindow : Window
         // بین‌الملل
         IntlAvg.Text = s.Intl.Ok ? ((int)s.Intl.AvgMs).ToString() : "—";
         IntlJitter.Text = s.Intl.Ok ? ((int)s.Intl.JitterMs).ToString() : "—";
-        IntlLoss.Text = (((s.Intl.CfOk ? 0 : 1) + (s.Intl.GoogleOk ? 0 : 1)) * 50).ToString();
+        IntlLoss.Text = s.Intl.PacketLossPct.ToString("0.#");
         CfDot.Fill = DotBrush(s.Intl.CfOk);
         GoogleDot.Fill = DotBrush(s.Intl.GoogleOk);
         CfMs.Text = s.Intl.CfOk ? $"{s.Intl.CfMs} ms" : Lang.NoAnswer;
