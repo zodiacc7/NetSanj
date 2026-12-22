@@ -40,6 +40,9 @@ public sealed class NetMonitor
 
     // ── تاریخچه رویدادها (تعداد بررسی‌های هر وضعیت؛ برای خلاصه ۲۴ ساعت) ──
     private readonly Queue<(DateTime t, int level, VpnStatus vpn)> _events = new();
+    private DateTime _externalOutageSince = DateTime.MinValue;
+    private DateTime _lastAutoRebootAt = DateTime.MinValue;
+    private readonly Queue<DateTime> _autoReboots = new();
 
     public NetMonitor(AppSettings settings) { Settings = settings; }
 
@@ -216,6 +219,7 @@ public sealed class NetMonitor
             };
         }
 
+        await CheckAutoRebootAsync(snap, ct);
         Evaluate(snap);
         Last = snap;
         lock (_events)
@@ -224,6 +228,60 @@ public sealed class NetMonitor
             while (_events.Count > 3000) _events.Dequeue();
         }
         return snap;
+    }
+
+    private async Task CheckAutoRebootAsync(Snapshot snap, CancellationToken ct)
+    {
+        if (!Settings.AutoRebootEnabled || !Settings.LocalEnabled)
+        {
+            _externalOutageSince = DateTime.MinValue;
+            return;
+        }
+
+        bool externalDown = snap.Intl.SampleCount > 0 && snap.Intl.LostCount >= snap.Intl.SampleCount;
+        bool gatewayAlive = snap.Local?.GatewayReachable == true;
+        if (!externalDown || !gatewayAlive)
+        {
+            _externalOutageSince = DateTime.MinValue;
+            return;
+        }
+
+        if (_externalOutageSince == DateTime.MinValue) _externalOutageSince = snap.Time;
+        int threshold = Math.Clamp(Settings.AutoRebootOutageMinutes, 1, 60);
+        if ((snap.Time - _externalOutageSince).TotalMinutes < threshold) return;
+
+        while (_autoReboots.Count > 0 && snap.Time - _autoReboots.Peek() > TimeSpan.FromHours(6))
+            _autoReboots.Dequeue();
+        if (_autoReboots.Count >= 2 ||
+            (_lastAutoRebootAt != DateTime.MinValue && snap.Time - _lastAutoRebootAt < TimeSpan.FromHours(3)))
+            return;
+
+        if (snap.Modem?.MciDetected != true || !snap.Modem.Readable ||
+            string.IsNullOrWhiteSpace(Settings.ModemLoginUser) || string.IsNullOrEmpty(Settings.ModemLoginPass))
+        {
+            Log?.Invoke("ریبوت خودکار انجام نشد: مودم MCI احراز هویت نشده یا اطلاعات ورود در دسترس نیست");
+            _externalOutageSince = snap.Time;
+            return;
+        }
+
+        string host = snap.Local!.GatewayIp;
+        if (string.IsNullOrWhiteSpace(host)) return;
+        Log?.Invoke($"اینترنت خارجی {threshold} دقیقه قطع و Gateway پاسخ‌گو است؛ ارسال فرمان ریبوت نرم مودم");
+        var reboot = await LocalNet.RebootMciAsync(host, Settings.GatewayHttpPort,
+            Settings.ModemLoginUser, Settings.ModemLoginPass, Math.Clamp(Settings.TimeoutMs, 2500, 10000),
+            Settings.ModemHttpsFirst, ct);
+        if (reboot.ok)
+        {
+            _lastAutoRebootAt = snap.Time;
+            _autoReboots.Enqueue(snap.Time);
+            _externalOutageSince = DateTime.MinValue;
+            Log?.Invoke("ریبوت خودکار: " + reboot.note);
+        }
+        else
+        {
+            Log?.Invoke("ریبوت خودکار ناموفق بود: " + reboot.note);
+            _externalOutageSince = snap.Time;
+        }
     }
 
     private static async Task<List<double?>> SampleIntlHostAsync(string host, CancellationToken ct)
