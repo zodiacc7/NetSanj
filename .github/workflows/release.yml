@@ -8,6 +8,8 @@ on:
   push:
     tags: ["v*"]
     branches: ["fix/monitoring-stability-auto-reboot"]
+  pull_request:
+    branches: ["main"]
   workflow_dispatch:
     inputs:
       version:
@@ -40,15 +42,17 @@ jobs:
         shell: bash
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            version="${GITHUB_REF_NAME#v}"
+            raw_version="${GITHUB_REF_NAME#v}"
             tag="${GITHUB_REF_NAME}"
           elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            version="${{ github.event.inputs.version }}"
-            tag="v${version}"
+            raw_version="${{ github.event.inputs.version }}"
+            tag="v${raw_version}"
           else
-            version="1.6.2.pre"
-            tag="v${version}"
+            raw_version="1.6.2.pre"
+            tag="v${raw_version}"
           fi
+          # NuGet requires prerelease identifiers after a hyphen, not a dot.
+          version="${raw_version/.pre/-pre}"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
 
