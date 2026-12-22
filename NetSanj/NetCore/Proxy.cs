@@ -20,6 +20,8 @@ public static class Proxy
         string user, string pass, CancellationToken ct)
     {
         var tcp = new TcpClient { NoDelay = true };
+        try
+        {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(timeoutMs);
         await tcp.ConnectAsync(host, port, cts.Token);
@@ -115,6 +117,12 @@ public static class Proxy
         }
 
         return s;
+        }
+        catch
+        {
+            tcp.Dispose();
+            throw;
+        }
     }
 
     private static async Task ReadExactAsync(Stream s, byte[] buf, CancellationToken ct)
@@ -146,8 +154,8 @@ public static class Proxy
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(timeoutMs + 2000);
-            var raw = await OpenTunnelAsync(type, host, port, destHost, 443, timeoutMs, user, pass, cts.Token);
-            var ssl = new SslStream(raw, true);
+            using var raw = await OpenTunnelAsync(type, host, port, destHost, 443, timeoutMs, user, pass, cts.Token);
+            using var ssl = new SslStream(raw, true);
             await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = destHost }, cts.Token);
 
             string req = $"HEAD {path} HTTP/1.1\r\nHost: {destHost}\r\nUser-Agent: NetSanj/1.0\r\nConnection: close\r\n\r\n";
@@ -183,7 +191,7 @@ public static class Proxy
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(timeoutMs + 3000);
-            var raw = await OpenTunnelAsync(type, host, port, "ip-api.com", 80, timeoutMs, user, pass, cts.Token);
+            using var raw = await OpenTunnelAsync(type, host, port, "ip-api.com", 80, timeoutMs, user, pass, cts.Token);
 
             string req = "GET /json/?fields=status,country,countryCode,city,isp,org,as,proxy,hosting,query HTTP/1.1\r\nHost: ip-api.com\r\nUser-Agent: NetSanj/1.0\r\nConnection: close\r\n\r\n";
             await raw.WriteAsync(Encoding.ASCII.GetBytes(req), cts.Token);
