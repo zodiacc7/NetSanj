@@ -68,6 +68,8 @@ internal static class Program
         await Test("Proxy: پروکسیِ نیازمند احراز هویت، درخواست بی‌اعتبار را رد می‌کند", HttpAuthRequired);
         await Test("Monitor: debounce قطعی (۲ نمونه) و بهبودی فوری", DebounceLogic);
         await Test("Monitor: قطعی گذرای یک‌نمونه‌ای آلارم نمی‌سازد", DebounceTransient);
+        await Test("Monitor: دو شکست متوالی VPN هشدار می‌سازد", ProxyDebounce);
+        await Test("Intl: جیتر از نمونه‌های متوالی هر مقصد و Loss از کل نمونه‌ها", IntlMetrics);
         await Test("Geo: تجزیه JSON هر سه منبع", GeoParsing);
         await Test("Local: هر پنج سناریوی «خانه یا بیرون»", FaultClassification);
         await Test("Local: تشخیص سیگنال وای‌فای ضعیف به‌عنوان علت", WeakWifiDetection);
@@ -135,6 +137,48 @@ internal static class Program
     {
         // در فایل‌های تستی .NET 8 با <ImplicitUsings> نماد Assert داخلیِ xUnit وجود ندارد؛ کلاس خودمان کافی است
         if (!cond) throw new AssertFailed(msg);
+    }
+
+    private static Task IntlMetrics()
+    {
+        double?[] samples = { 10, 12, 15, null, 30 };
+        Assert(Math.Abs(NetMonitor.CalculateJitter(samples) - 2.5) < 0.001,
+            "jitter must be mean absolute delta of adjacent successful samples; got " + NetMonitor.CalculateJitter(samples));
+        Assert(Math.Abs(NetMonitor.CalculatePacketLossPct(5, 4) - 20) < 0.001,
+            "packet loss must be 1/5 = 20%");
+        Assert(NetMonitor.CalculatePacketLossPct(0, 0) == 0, "empty sample set must not divide by zero");
+        return Task.CompletedTask;
+    }
+
+    private static Task ProxyDebounce()
+    {
+        var monitor = new NetMonitor(new AppSettings());
+        var previous = new Snapshot
+        {
+            Level = 1, Vpn = VpnStatus.Active,
+            Proxy = new ProxyCheck { Enabled = true }
+        };
+        Snapshot Failed() => new()
+        {
+            Level = 1, Vpn = VpnStatus.NotWorking, VpnCase = VpnCase.ProxyUnreachable,
+            Proxy = new ProxyCheck { Enabled = true }
+        };
+        var first = Failed();
+        Assert(monitor.ProxyTransition(first, previous) == null, "one failed sample must not alert");
+        var second = Failed();
+        var down = monitor.ProxyTransition(second, first);
+        Assert(down?.Kind == TransitionKind.VpnDown, "second consecutive failure must alert");
+        var third = Failed();
+        Assert(monitor.ProxyTransition(third, second) == null, "same continuing outage must not duplicate alert");
+
+        var recovered = new Snapshot
+        {
+            Level = 1, Vpn = VpnStatus.Active, VpnCase = VpnCase.ProxyExitChanged,
+            Proxy = new ProxyCheck { Enabled = true }
+        };
+        Assert(monitor.ProxyTransition(recovered, third)?.Kind == TransitionKind.VpnUp,
+            "recovery must be reported immediately");
+        return Task.CompletedTask;
     }
 
     // ───────────── Evaluate ─────────────
