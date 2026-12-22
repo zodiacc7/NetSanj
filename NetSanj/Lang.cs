@@ -353,7 +353,7 @@ public static class Lang
     public static string ResetSettingsBody => T("همه تنظیمات به مقادیر پیش‌فرض برمی‌گردد. تاریخچه پاک نمی‌شود.", "All settings return to defaults. History is kept.");
     public static string ResetDone => T("تنظیمات به پیش‌فرض برگشت", "Settings were reset");
     public static string DataPathLbl => T("محل ذخیره تنظیمات و تاریخچه", "Settings and history are stored in");
-    public static string AppVersion => "1.6.1";
+    public static string AppVersion => "1.6.2.pre";
 
     /// <summary>برچسب منبع دادهٔ سیگنال — جدا از عنوان کارت، تا روی هم نیفتند</summary>
     public static string SigSourceNote(string source) => T($"منبع داده: {source}", $"data source: {source}");
