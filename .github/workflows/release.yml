@@ -7,6 +7,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
+    branches: ["fix/monitoring-stability-auto-reboot"]
   workflow_dispatch:
     inputs:
       version:
@@ -39,12 +40,20 @@ jobs:
         shell: bash
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            version="${GITHUB_REF_NAME#v}"
+            tag="${GITHUB_REF_NAME}"
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            version="${{ github.event.inputs.version }}"
+            tag="v${version}"
           else
-            echo "version=${{ github.event.inputs.version }}" >> "$GITHUB_OUTPUT"
-            echo "tag=v${{ github.event.inputs.version }}" >> "$GITHUB_OUTPUT"
+            version="1.6.2.pre"
+            tag="v${version}"
           fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Show selected .NET SDK
+        run: dotnet --info
 
       - name: Tests (گیت کیفیت قبل از انتشار)
         run: dotnet run --project tests/NetSanj.Tests/NetSanj.Tests.csproj -c Release
@@ -84,6 +93,7 @@ jobs:
           retention-days: 14
 
       - name: Create / update GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
