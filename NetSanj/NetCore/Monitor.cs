@@ -22,6 +22,7 @@ public sealed class NetMonitor
     public event Action<Transition>? TransitionOccurred;
     public event Action<string>? Log;
 
+    private readonly SemaphoreSlim _checkGate = new(1, 1);
     private CancellationTokenSource? _cts;
     private Task? _loop;
     public Snapshot? Last { get; private set; }
@@ -70,8 +71,12 @@ public sealed class NetMonitor
 
     public async Task<Snapshot> CheckOnceAsync(CancellationToken ct, bool fetchGeo = true)
     {
+        bool entered = false;
         try
         {
+            // بررسی دستی و حلقه‌ی خودکار هرگز هم‌زمان به مودم/شبکه دست نمی‌زنند.
+            await _checkGate.WaitAsync(ct);
+            entered = true;
             return await CheckOnceCoreAsync(ct, fetchGeo);
         }
         catch (OperationCanceledException)
@@ -82,6 +87,10 @@ public sealed class NetMonitor
             s.Cancelled = true;
             s.Level = prev?.Level ?? 0;
             return s;
+        }
+        finally
+        {
+            if (entered) _checkGate.Release();
         }
     }
 
@@ -107,23 +116,28 @@ public sealed class NetMonitor
         // ── لایه‌ی محلی (مودم/وای‌فای) — قبل از تست‌های بیرونی، چون این‌ها اینترنت مصرف نمی‌کنند ──
         var localTask = Settings.LocalEnabled ? CheckLocalAsync(ct) : null;
 
-        // ── بین‌الملل (موازی) ──
-        var cfTask = Net.HttpPingAsync("cp.cloudflare.com", 443, true, "/generate_204", ct);
-        var ggTask = Net.HttpPingAsync("connectivitycheck.gstatic.com", 443, true, "/generate_204", ct);
+        // ── بین‌الملل: چند نمونه از هر مقصد؛ Jitter بین نمونه‌های همان مقصد است، نه اختلاف دو سرور ──
+        var cfTask = SampleIntlHostAsync("cp.cloudflare.com", ct);
+        var ggTask = SampleIntlHostAsync("connectivitycheck.gstatic.com", ct);
         await Task.WhenAll(cfTask, ggTask);
-        var cf = cfTask.Result; var gg = ggTask.Result;
+        var cfSamples = cfTask.Result;
+        var ggSamples = ggTask.Result;
+        var allSamples = cfSamples.Concat(ggSamples).ToArray();
+        var okTimes = allSamples.Where(x => x.HasValue).Select(x => x!.Value).ToList();
 
         snap.Intl = new IntlResult
         {
-            CfOk = cf.ok, CfMs = (int)Math.Max(0, cf.ms),
-            GoogleOk = gg.ok, GoogleMs = (int)Math.Max(0, gg.ms),
+            CfOk = cfSamples.Any(x => x.HasValue),
+            CfMs = (int)Math.Max(0, cfSamples.Where(x => x.HasValue).Select(x => x!.Value).DefaultIfEmpty(0).Average()),
+            GoogleOk = ggSamples.Any(x => x.HasValue),
+            GoogleMs = (int)Math.Max(0, ggSamples.Where(x => x.HasValue).Select(x => x!.Value).DefaultIfEmpty(0).Average()),
+            SampleCount = allSamples.Length,
+            LostCount = allSamples.Count(x => !x.HasValue),
+            PacketLossPct = CalculatePacketLossPct(allSamples.Length, okTimes.Count),
+            JitterMs = (CalculateJitter(cfSamples) + CalculateJitter(ggSamples)) / 2.0,
+            Ok = okTimes.Count > 0,
+            AvgMs = okTimes.Count > 0 ? okTimes.Average() : -1
         };
-        var okTimes = new List<double>();
-        if (cf.ok) okTimes.Add(cf.ms);
-        if (gg.ok) okTimes.Add(gg.ms);
-        snap.Intl.Ok = okTimes.Count > 0;
-        snap.Intl.AvgMs = okTimes.Count > 0 ? okTimes.Average() : -1;
-        snap.Intl.JitterMs = okTimes.Count > 1 ? Math.Abs(cf.ms - gg.ms) : 0;
 
         // ── داخلی (موازی، فقط HEAD) ──
         Net.TimeoutMs = Math.Min(Settings.TimeoutMs, 6000);   // سایت‌های داخلی بعضاً کندند؛ ولی نباید کل بررسی را معطل کنند
@@ -211,6 +225,40 @@ public sealed class NetMonitor
         }
         return snap;
     }
+
+    private static async Task<List<double?>> SampleIntlHostAsync(string host, CancellationToken ct)
+    {
+        const int samples = 3;
+        var results = new List<double?>(samples);
+        for (int i = 0; i < samples; i++)
+        {
+            var r = await Net.HttpPingAsync(host, 443, true, "/generate_204", ct);
+            results.Add(r.ok ? r.ms : null);
+            if (i + 1 < samples) await Task.Delay(150, ct);
+        }
+        return results;
+    }
+
+    internal static double CalculateJitter(IReadOnlyList<double?> samples)
+    {
+        double sum = 0;
+        int pairs = 0;
+        double? previous = null;
+        foreach (var sample in samples)
+        {
+            if (!sample.HasValue) { previous = null; continue; }
+            if (previous.HasValue)
+            {
+                sum += Math.Abs(sample.Value - previous.Value);
+                pairs++;
+            }
+            previous = sample;
+        }
+        return pairs == 0 ? 0 : sum / pairs;
+    }
+
+    internal static double CalculatePacketLossPct(int total, int succeeded) =>
+        total <= 0 ? 0 : Math.Clamp((total - succeeded) * 100.0 / total, 0, 100);
 
     private async Task<ProxyCheck> CheckProxyAsync(CancellationToken ct)
     {
@@ -613,19 +661,22 @@ public sealed class NetMonitor
 
     private Transition? ProxyTransition(Snapshot snap, Snapshot prev)
     {
-        if (snap.Proxy == null && prev.Proxy == null) return null;
+        if (snap.Proxy == null || snap.Vpn == VpnStatus.Unknown) return null;
         var cur = snap.Vpn;
-        var old = prev.Vpn;
-        if (cur == old) { _proxyFailStreak = 0; return null; }
 
-        // قطع پروکسی: فقط بعد از ۲ شکست پیاپی (کلاینت فیلترشکن ممکن است لحظه‌ای ری‌استارت شود)
+        // شکست‌های متوالی باید حتی وقتی وضعیت دو Snapshot یکسان است شمرده شوند.
+        // قبلاً مقایسه cur با prev.Vpn قبل از افزایش شمارنده، آن را هر بار صفر می‌کرد.
         if (cur == VpnStatus.NotWorking && snap.VpnCase == VpnCase.ProxyUnreachable)
         {
             _proxyFailStreak++;
             if (_proxyFailStreak < 2) return null;
         }
-        else _proxyFailStreak = 0;
+        else
+        {
+            _proxyFailStreak = 0;
+        }
 
+        if (cur == _reportedVpn) return null;
         _reportedVpn = cur;
         return new Transition
         {
