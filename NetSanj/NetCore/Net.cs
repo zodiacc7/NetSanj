@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
@@ -42,6 +43,7 @@ public static class Net
 
     private static readonly Dictionary<string, Conn> Pool = new();
     private static readonly object Gate = new();
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> CreationLocks = new();
 
     public static void ResetPool()
     {
@@ -58,52 +60,59 @@ public static class Net
     private static async Task<Conn?> GetConnAsync(string host, int port, bool tls, CancellationToken ct)
     {
         string key = ConnKey(tls, host, port);
-        Conn? c = null;
-        lock (Gate) Pool.TryGetValue(key, out c);
-
-        if (c != null && c.Bad == "")
-        {
-            bool alive;
-            try { alive = !(c.Tcp.Client.Poll(0, SelectMode.SelectRead) && c.Tcp.Client.Available == 0); }
-            catch { alive = false; }
-            if (alive) return c;
-            Retire(key, c);
-        }
-        else if (c != null && c.Bad != "")
-        {
-            Retire(key, c);
-            Interlocked.Increment(ref _badCount);
-        }
-
-        var tcp = new TcpClient { NoDelay = true };
-        var conn = new Conn { Tcp = tcp };
+        // فقط یک سازنده برای هر مقصد؛ درخواست‌های هم‌زمان همان اتصال ثبت‌شده را می‌گیرند.
+        var creationLock = CreationLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
+        await creationLock.WaitAsync(ct);
         try
         {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeoutMs);
-            await tcp.ConnectAsync(host, port, cts.Token);
-            try { tcp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); } catch { }
+            Conn? current = null;
+            lock (Gate) Pool.TryGetValue(key, out current);
 
-            Stream stream = tcp.GetStream();
-            if (tls)
+            if (current != null && current.Bad.Length == 0)
             {
-                var ssl = new SslStream(stream, false);
-                using var cts2 = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                cts2.CancelAfter(TimeoutMs);
-                await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = host }, cts2.Token);
-                stream = ssl;
+                bool alive;
+                try { alive = !(current.Tcp.Client.Poll(0, SelectMode.SelectRead) && current.Tcp.Client.Available == 0); }
+                catch { alive = false; }
+                if (alive) return current;
+                Retire(key, current);
             }
-            conn.Stream = stream;
+            else if (current != null)
+            {
+                Retire(key, current);
+                Interlocked.Increment(ref _badCount);
+            }
 
-            // اتصال همیشه در استخر ثبت می‌شود تا نگه‌دارنده (Lock) مشترک باشد و دو بررسی هم‌زمان
-            // روی یک اتصال ننویسند (در استخر نبودنِ موقتِ یک اتصالِ در حال استفاده = خرابی داده)
-            lock (Gate) Pool[key] = conn;
-            return conn;
+            var tcp = new TcpClient { NoDelay = true };
+            var conn = new Conn { Tcp = tcp };
+            try
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(TimeoutMs);
+                await tcp.ConnectAsync(host, port, cts.Token);
+                try { tcp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); } catch { }
+
+                Stream stream = tcp.GetStream();
+                if (tls)
+                {
+                    var ssl = new SslStream(stream, false);
+                    using var cts2 = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    cts2.CancelAfter(TimeoutMs);
+                    await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = host }, cts2.Token);
+                    stream = ssl;
+                }
+                conn.Stream = stream;
+                lock (Gate) Pool[key] = conn;
+                return conn;
+            }
+            catch
+            {
+                conn.Dispose();
+                return null;
+            }
         }
-        catch
+        finally
         {
-            conn.Dispose();
-            return null;
+            creationLock.Release();
         }
     }
 
@@ -143,7 +152,7 @@ public static class Net
 
             if (!await conn.Lock.WaitAsync(TimeoutMs, ct))
             {
-                Retire(key, conn);
+                // درخواست منتظر مالک اتصال نیست؛ نباید اتصالِ در حال استفاده را بازنشسته کند.
                 return (false, -1, "اتصال مشغول");
             }
 
