@@ -182,99 +182,103 @@ public static class ModemProfileStore
     /// </summary>
     public static List<ProfileIndexEntry>? TryParseIndex(string? json, out string errorFa, out string errorEn)
     {
-        errorFa = ""; errorEn = "";
-        void Fail(string fa, string en) { errorFa = fa; errorEn = en; }
+        string efFa = "", efEn = "";
+        List<ProfileIndexEntry>? result = null;
+        void Fail(string fa, string en) { efFa = fa; efEn = en; }
         if (string.IsNullOrWhiteSpace(json))
         {
             Fail("فهرست پروفایل خالی است", "profile index is empty");
-            return null;
         }
-        try
+        else
         {
-            using var doc = JsonDocument.Parse(json, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
+            try
             {
-                Fail("ساختار فهرست پروفایل معتبر نیست", "profile index structure is invalid");
-                return null;
+                using var doc = JsonDocument.Parse(json, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object)
+                {
+                    Fail("ساختار فهرست پروفایل معتبر نیست", "profile index structure is invalid");
+                }
+                else if (!root.TryGetProperty("format", out var fmt) || fmt.GetString() != "netsanj.modem-profile-index")
+                {
+                    Fail("قالب فهرست پروفایل شناخته نشد (باید netsanj.modem-profile-index باشد)",
+                         "unrecognized index format (must be netsanj.modem-profile-index)");
+                }
+                else if (!root.TryGetProperty("formatVersion", out var fv) || fv.ValueKind != JsonValueKind.Number)
+                {
+                    Fail("نسخه‌ی قالب فهرست تعیین نشده است", "index formatVersion is missing");
+                }
+                else if (fv.GetInt32() != 1)
+                {
+                    Fail($"نسخه‌ی قالب فهرست {fv.GetInt32()} پشتیبانی نمی‌شود (نسخه‌ی ۱)",
+                         $"index formatVersion {fv.GetInt32()} is not supported (version 1)");
+                }
+                else if (!root.TryGetProperty("profiles", out var arr) || arr.ValueKind != JsonValueKind.Array)
+                {
+                    Fail("فهرست پروفایل‌ها (profiles) پیدا نشد", "profiles array is missing");
+                }
+                else
+                {
+                    var list = new List<ProfileIndexEntry>();
+                    var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    bool ok = true;
+                    foreach (var item in arr.EnumerateArray())
+                    {
+                        if (item.ValueKind != JsonValueKind.Object)
+                        {
+                            Fail("یک مدخل فهرست ساختار درست ندارد", "an index entry has an invalid structure");
+                            ok = false; break;
+                        }
+                        string id = item.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
+                        string file = item.TryGetProperty("file", out var fileEl) ? fileEl.GetString() ?? "" : "";
+                        string ver = item.TryGetProperty("profileVersion", out var verEl) ? verEl.GetString() ?? "" : "";
+                        string sha = item.TryGetProperty("sha256", out var shaEl) ? shaEl.GetString() ?? "" : "";
+                        if (!IdRx.IsMatch(id))
+                        {
+                            Fail($"شناسه‌ی «{id}» در فهرست نامعتبر است", $"invalid profile id '{id}' in the index");
+                            ok = false; break;
+                        }
+                        if (!FileNameRx.IsMatch(file) || file.Equals("index.json", StringComparison.OrdinalIgnoreCase) ||
+                            !string.Equals(Path.GetFileName(file), file, StringComparison.Ordinal))
+                        {
+                            Fail($"نام فایل «{file}» مجاز نیست — فقط نام ساده‌ی داخل همین پوشه (بدون مسیر)",
+                                 $"file name '{file}' is not allowed — plain names inside this folder only (no paths)");
+                            ok = false; break;
+                        }
+                        if (sha.Length != 64 || !sha.All(Uri.IsHexDigit))
+                        {
+                            Fail($"sha256 فایل «{file}» نامعتبر است", $"invalid sha256 for file '{file}'");
+                            ok = false; break;
+                        }
+                        if (!seenIds.Add(id))
+                        {
+                            Fail($"شناسه‌ی «{id}» در فهرست تکراری است — کل فهرست رد شد", $"duplicate profile id '{id}' in the index — whole index rejected");
+                            ok = false; break;
+                        }
+                        if (!seenFiles.Add(file))
+                        {
+                            Fail($"نام فایل «{file}» در فهرست تکراری است — کل فهرست رد شد", $"duplicate file name '{file}' in the index — whole index rejected");
+                            ok = false; break;
+                        }
+                        list.Add(new ProfileIndexEntry { Id = id, File = file, ProfileVersion = ver, Sha256 = sha.ToLowerInvariant() });
+                        if (list.Count > MaxIndexProfiles)
+                        {
+                            Fail("تعداد پروفایل‌های فهرست بیش از حد مجاز است", "too many profiles in the index");
+                            ok = false; break;
+                        }
+                    }
+                    if (ok) result = list;
+                }
             }
-            if (!root.TryGetProperty("format", out var fmt) || fmt.GetString() != "netsanj.modem-profile-index")
+            catch (Exception)
             {
-                Fail("قالب فهرست پروفایل شناخته نشد (باید netsanj.modem-profile-index باشد)",
-                     "unrecognized index format (must be netsanj.modem-profile-index)");
-                return null;
+                Fail("JSON فهرست پروفایل معتبر نیست", "profile index JSON is invalid");
             }
-            if (!root.TryGetProperty("formatVersion", out var fv) || fv.ValueKind != JsonValueKind.Number)
-            {
-                Fail("نسخه‌ی قالب فهرست تعیین نشده است", "index formatVersion is missing");
-                return null;
-            }
-            if (fv.GetInt32() != 1)
-            {
-                Fail($"نسخه‌ی قالب فهرست {fv.GetInt32()} پشتیبانی نمی‌شود (نسخه‌ی ۱) — پروفایل‌های فعلی دست‌نخورده ماندند",
-                     $"index formatVersion {fv.GetInt32()} is not supported (version 1) — existing profiles were kept unchanged");
-                return null;
-            }
-            if (!root.TryGetProperty("profiles", out var arr) || arr.ValueKind != JsonValueKind.Array)
-            {
-                Fail("فهرست پروفایل‌ها (profiles) پیدا نشد", "profiles array is missing");
-                return null;
-            }
-            var list = new List<ProfileIndexEntry>();
-            var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var item in arr.EnumerateArray())
-            {
-                if (item.ValueKind != JsonValueKind.Object)
-                {
-                    Fail("یک مدخل فهرست ساختار درست ندارد", "an index entry has an invalid structure");
-                    return null;
-                }
-                string id = item.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
-                string file = item.TryGetProperty("file", out var fileEl) ? fileEl.GetString() ?? "" : "";
-                string ver = item.TryGetProperty("profileVersion", out var verEl) ? verEl.GetString() ?? "" : "";
-                string sha = item.TryGetProperty("sha256", out var shaEl) ? shaEl.GetString() ?? "" : "";
-                if (!IdRx.IsMatch(id))
-                {
-                    Fail($"شناسه‌ی «{id}» در فهرست نامعتبر است", $"invalid profile id '{id}' in the index");
-                    return null;
-                }
-                if (!FileNameRx.IsMatch(file) || file.Equals("index.json", StringComparison.OrdinalIgnoreCase) ||
-                    !string.Equals(Path.GetFileName(file), file, StringComparison.Ordinal))
-                {
-                    Fail($"نام فایل «{file}» مجاز نیست — فقط نام ساده‌ی داخل همین پوشه (بدون مسیر)",
-                         $"file name '{file}' is not allowed — plain names inside this folder only (no paths)");
-                    return null;
-                }
-                if (sha.Length != 64 || !sha.All(Uri.IsHexDigit))
-                {
-                    Fail($"sha256 فایل «{file}» نامعتبر است", $"invalid sha256 for file '{file}'");
-                    return null;
-                }
-                if (!seenIds.Add(id))
-                {
-                    Fail($"شناسه‌ی «{id}» در فهرست تکراری است — کل فهرست رد شد", $"duplicate profile id '{id}' in the index — whole index rejected");
-                    return null;
-                }
-                if (!seenFiles.Add(file))
-                {
-                    Fail($"نام فایل «{file}» در فهرست تکراری است — کل فهرست رد شد", $"duplicate file name '{file}' in the index — whole index rejected");
-                    return null;
-                }
-                list.Add(new ProfileIndexEntry { Id = id, File = file, ProfileVersion = ver, Sha256 = sha.ToLowerInvariant() });
-                if (list.Count > MaxIndexProfiles)
-                {
-                    Fail("تعداد پروفایل‌های فهرست بیش از حد مجاز است", "too many profiles in the index");
-                    return null;
-                }
-            }
-            return list;
         }
-        catch (Exception)
-        {
-            Fail("JSON فهرست پروفایل معتبر نیست", "profile index JSON is invalid");
-            return null;
-        }
+        errorFa = efFa;
+        errorEn = efEn;
+        return result;
     }
 
     /// <summary>کدام پروفایل‌ها باید دریافت/به‌روز شوند؟ (تابع خالص — بدون شبکه، قابل تست)</summary>
