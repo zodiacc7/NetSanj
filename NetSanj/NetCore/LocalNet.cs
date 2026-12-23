@@ -168,6 +168,15 @@ public static partial class LocalNet
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         string target = customUrl ?? $"http://{host}:{port}/";
+
+        // ── بند ۴.۱، ۴.۲ و ۴.۶ گزارش چهارم: اعتبارسنجی مقصد «پیش از ساخت درخواست» ──
+        // فقط http/https + میزبان خصوصی/لینک‌لوکال + بررسی DNS (ضد rebinding). اگر مقصد تأیید نشود،
+        // هیچ درخواستی ساخته نمی‌شود و هدر Basic Authorization هم هرگز به مقصد تأییدنشده نمی‌رود.
+        if (!Uri.TryCreate(target, UriKind.Absolute, out var targetUri))
+            return (false, -1, 0, "", "آدرس صفحه‌ی مودم نامعتبر است");
+        var allowed = await ModemHttpTransport.ValidateTargetAsync(targetUri, ModemHttpTransport.LegacyAllowLoopback, ct);
+        if (!allowed.ok)
+            return (false, -1, 0, "", "مقصد مجاز نیست — " + allowed.reason);
         try
         {
             // لایه‌ی یکپارچه‌ی HTTP مودم (گزارش جدید — ایراد ۲): بدون پروکسی، بدون Redirect خودکار
@@ -177,10 +186,11 @@ public static partial class LocalNet
             using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(timeoutMs) };
             http.DefaultRequestHeaders.UserAgent.ParseAdd("NetSanj/2.0");
             if (!string.IsNullOrEmpty(user))
+            // احراز هویت فقط پس از تأیید مقصد (همین بالا) ساخته می‌شود
                 http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
                     "Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(user + ":" + pass)));
 
-            using var req = new HttpRequestMessage(HttpMethod.Get, target);
+            using var req = new HttpRequestMessage(HttpMethod.Get, targetUri);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(timeoutMs);
             using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
@@ -198,6 +208,11 @@ public static partial class LocalNet
             catch { }
 
             return (true, sw.Elapsed.TotalMilliseconds, (int)resp.StatusCode, body, "");
+        }
+        catch (HttpRequestException ex) when (ex.InnerException is ModemTargetPolicyException policyEx)
+        {
+            // نگهبان مقصد در لحظه‌ی اتصال رد کرد (لایه‌ی دوم دفاعی) — پیام دقیق سیاست، بدون هیچ رمز/توکنی
+            return (false, -1, 0, "", "مقصد مجاز نیست — " + policyEx.Message);
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or SocketException)
         {

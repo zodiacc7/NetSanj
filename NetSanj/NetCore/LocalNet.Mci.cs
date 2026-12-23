@@ -122,6 +122,12 @@ public static partial class LocalNet
             // ۳ بار دنبال می‌شود تا X-Stok و کوکی نشست هرگز به مبدأ دیگر نروند.
             for (int hop = 0; ; hop++)
             {
+                // ── بند ۴.۴ و ۹.۵ گزارش چهارم: سیاست مقصد برای «هر» درخواست واقعی مودم —
+                // پیش از ساخت درخواست؛ اگر رد شود هیچ چیزی (نه X-Stok، نه کوکی) ارسال نمی‌شود
+                var allowed = await ModemHttpTransport.ValidateTargetAsync(uri, ModemHttpTransport.LegacyAllowLoopback, ct);
+                if (!allowed.ok)
+                    return (false, "", 0, ModemHttpTransport.PolicyBlockedPrefix + allowed.reason, "");
+
                 using var req = new HttpRequestMessage(m, uri);
                 if (f != null)
                     req.Content = new StringContent(f, Encoding.UTF8, "application/x-www-form-urlencoded");
@@ -203,6 +209,8 @@ public static partial class LocalNet
     internal static RebootOutcome ClassifySendFailure(string? err)
     {
         string e = err ?? "";
+        if (e.StartsWith(ModemHttpTransport.PolicyBlockedPrefix, StringComparison.Ordinal))
+            return RebootOutcome.NotSent;   // سیاست مقصد پیش از ساخت درخواست رد کرد — قطعاً ارسال نشده
         return e switch
         {
             // HttpRequestErrorها که پیش از ارسال درخواست رخ می‌دهند
@@ -1173,8 +1181,10 @@ public static partial class LocalNet
             // هرگز ارسال نشده (NotSent)؛ قطع حین پاسخ/تایم‌اوت یعنی ممکن است رفته باشد (Indeterminate).
             outcome = ClassifySendFailure(result.err);
             note = outcome == RebootOutcome.NotSent
-                ? "اتصال/ارسال فرمان ریبوت برقرار نشد (" + (result.err.Length > 0 ? result.err : "خطای اتصال") +
-                  ") — فرمان ارسال نشد"
+                ? (result.err.StartsWith(ModemHttpTransport.PolicyBlockedPrefix, StringComparison.Ordinal)
+                    ? "سیاست مقصد: " + result.err[ModemHttpTransport.PolicyBlockedPrefix.Length..] + " — فرمان ریبوت ارسال نشد"
+                    : "اتصال/ارسال فرمان ریبوت برقرار نشد (" + (result.err.Length > 0 ? result.err : "خطای اتصال") +
+                  ") — فرمان ارسال نشد")
                 : "فرمان ریبوت به " + familyNote + " ارسال شد ولی پاسخی نرسید (" +
                   (result.err.Length > 0 ? result.err : "قطع ارتباط") + ")؛ نتیجه نامشخص است";
         }

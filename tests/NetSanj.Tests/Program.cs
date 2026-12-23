@@ -108,6 +108,12 @@ internal static class Program
         await Test("Reboot: Redirect غیرهم‌مبدأ → موفق حساب نمی‌شود و دنبال هم نمی‌شود (ایراد ۲)", RebootCrossOriginRedirectNotSucceeded);
         await Test("Reboot: Redirect هم‌مبدأ دنبال می‌شود (ایراد ۲)", RebootSameOriginRedirectFollowed);
         await Test("Classify: طبقه‌بندی مدل و خطای ارسال — واحدهای خالص (ایراد ۱ و ۳)", ModelAndSendFailureClassification);
+        await Test("Security: مقصد عمومی (URL/IP) پیش از هر درخواستی رد می‌شود (بند ۴.۷)", TransportRejectsPublicUrlAndIp);
+        await Test("Security: DNS Rebinding — حل‌شدن به IP عمومی رد می‌شود (بند ۴.۷)", TransportDnsRebindingRejected);
+        await Test("Security: نگهبان اتصالِ خودِ لایه، مقصد عمومی را پیش از شبکه می‌بندد (بند ۴.۴)", TransportConnectGuardBlocksPublicTarget);
+        await Test("Security: Basic Authorization با Redirect به مبدأ دیگر نمی‌رود (بند ۴.۶)", ProbeBasicAuthNotForwardedOnRedirect);
+        await Test("Security: گواهی خودامضا فقط برای IP خصوصی محلی (بند ۴.۵)", TlsSelfSignedOnlyForLocalIpTarget);
+        await Test("Security: ریبوت با IP/دامنه‌ی عمومی → ارسال نمی‌شود + PolicyBlocked=NotSent (بند ۴.۷)", RebootPublicIpLiteralBlocked);
         await Test("Reboot: ورود ناموفق → NotSent و شمرده نمی‌شود", RebootLoginFailureNotSent);
         await Test("Policy: نتیجه‌ی نامشخص ارسال مجدد را مسدود می‌کند (بحرانی)", PolicyIndeterminateBlocksResend);
         await Test("Policy: چرخه‌ی Gateway به‌تنهایی تأیید قطعی نیست (§4)", PolicyGatewayCycleAloneNotEnough);
@@ -1570,6 +1576,183 @@ internal static class Program
         Assert(LocalNet.ClassifySendFailure("HttpRequestException") == RebootOutcome.Indeterminate, "unknown error → safe side: Indeterminate");
         Assert(LocalNet.ClassifySendFailure("") == RebootOutcome.Indeterminate, "empty error → Indeterminate");
         return Task.CompletedTask;
+    }
+
+    private static async Task TransportRejectsPublicUrlAndIp()
+    {
+        // بند ۴.۷: URL عمومی و IP عمومی باید «پیش از ساخت درخواست» رد شوند — هیچ اتصالی برقرار نمی‌شود
+        var r1 = await LocalNet.ProbePageAsync("", 0, 1200, default, "http://example.com/");
+        Assert(!r1.ok, "public URL must be rejected; got ok");
+        Assert(r1.err.Contains("مجاز نیست"), "policy reason expected: " + r1.err);
+        var r2 = await LocalNet.ProbePageAsync("", 0, 1200, default, "http://8.8.8.8/");
+        Assert(!r2.ok, "public IP literal must be rejected; got ok");
+        Assert(r2.err.Contains("مجاز نیست"), "policy reason expected: " + r2.err);
+        // طرح غیر HTTP (ftp) حتی برای میزبان خصوصی رد می‌شود
+        var v = await ModemHttpTransport.ValidateTargetAsync(new Uri("ftp://192.168.1.1/"), true);
+        Assert(!v.ok && v.reason.Contains("پروتکل"), "non-http scheme must be rejected: " + v.reason);
+        // میزبان خصوصیِ معتبر هنوز پذیرفته می‌شود — سیاست بیش از حد سخت نشده
+        var okv = await ModemHttpTransport.ValidateTargetAsync(new Uri("http://192.168.1.1/"), true);
+        Assert(okv.ok, "private host must still be allowed: " + okv.reason);
+    }
+
+    private static async Task TransportDnsRebindingRejected()
+    {
+        // بند ۴.۷: اگر DNS برای نام محلیِ مجاز، IP عمومی برگرداند (rebinding) → رد
+        var saved = ModemHttpTransport.DnsResolver;
+        try
+        {
+            ModemHttpTransport.DnsResolver = (_, _) => Task.FromResult(new[] { System.Net.IPAddress.Parse("8.8.8.8") });
+            var bad = await ModemHttpTransport.ValidateTargetAsync(new Uri("http://evilmodem/"), true);
+            Assert(!bad.ok && bad.reason.Contains("rebinding"), "DNS resolving to a public IP must be rejected: " + bad.reason);
+            // پاسخ ترکیبی (یک خصوصی + یک عمومی) هم باید رد شود
+            ModemHttpTransport.DnsResolver = (_, _) => Task.FromResult(new[]
+                { System.Net.IPAddress.Parse("192.168.1.50"), System.Net.IPAddress.Parse("8.8.8.8") });
+            var mixed = await ModemHttpTransport.ValidateTargetAsync(new Uri("http://evilmodem/"), true);
+            Assert(!mixed.ok, "mixed public+private DNS answers must be rejected");
+            // حل‌شدن به IP خصوصی → مجاز
+            ModemHttpTransport.DnsResolver = (_, _) => Task.FromResult(new[] { System.Net.IPAddress.Parse("192.168.1.50") });
+            var good = await ModemHttpTransport.ValidateTargetAsync(new Uri("http://modem/"), true);
+            Assert(good.ok, "private DNS answer must be allowed: " + good.reason);
+            // Loopback: فقط با opt-in صریح (مسیر قدیمی true)
+            var lo = await ModemHttpTransport.ValidateTargetAsync(new Uri("http://127.0.0.1:8080/"), false);
+            Assert(!lo.ok, "loopback without opt-in must be rejected");
+            var loOk = await ModemHttpTransport.ValidateTargetAsync(new Uri("http://127.0.0.1:8080/"), true);
+            Assert(loOk.ok, "loopback with opt-in must be allowed");
+        }
+        finally { ModemHttpTransport.DnsResolver = saved; }
+    }
+
+    private static async Task TransportConnectGuardBlocksPublicTarget()
+    {
+        // بند ۴.۴: سیاست مقصد در «خود لایه» و در لحظه‌ی اتصال — حتی بدون اعتبارسنجی فراخوان، مقصد عمومی بسته است؛
+        // هیچ بسته‌ای به شبکه نمی‌رود (پیش از DNS/اتصال پرتاب می‌شود)
+        using var http = ModemHttpTransport.NewClient(null, 1200);
+        foreach (var url in new[] { "http://8.8.8.1/", "http://example.com/" })
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                using var resp = await http.SendAsync(req);
+                Assert(false, "send to " + url + " must be blocked by the transport guard");
+            }
+            catch (HttpRequestException ex)
+            {
+                Assert(ex.InnerException is ModemTargetPolicyException,
+                    "guard must throw ModemTargetPolicyException before connecting for " + url +
+                    "; got " + (ex.InnerException?.GetType().Name ?? ex.GetType().Name));
+            }
+        }
+    }
+
+    private static async Task ProbeBasicAuthNotForwardedOnRedirect()
+    {
+        // بند ۴.۶: احراز هویت فقط برای مقصد تأییدشده‌ی اول می‌رود؛ Redirect (حتی به میزبان محلی دیگر) دنبال نمی‌شود
+        await using var serverB = new HeaderCaptureServer();                 // مقصد دوم — نباید هیچ درخواستی ببیند
+        await using var serverA = new HeaderCaptureServer(
+            redirectTo: "http://127.0.0.1:" + serverB.Port + "/");          // مبدأ اول — 302 می‌دهد
+        var page = await LocalNet.ProbePageAsync("127.0.0.1", serverA.Port, 3000, default, null, "admin", "secretpass");
+        Assert(page.ok && page.code == 302, "302 answer from the confirmed local target counts as alive; got ok=" + page.ok + " code=" + page.code);
+        Assert(serverA.Heads.Any(h => h.Contains("Authorization: Basic", StringComparison.OrdinalIgnoreCase)),
+            "Basic auth must reach the confirmed local target (رفتار موجود حفظ شود)");
+        Assert(serverB.Heads.Count == 0,
+            "redirect must NOT be followed — credentials must never reach another origin; B saw " + serverB.Heads.Count);
+    }
+
+    private static Task TlsSelfSignedOnlyForLocalIpTarget()
+    {
+        // بند ۴.۵: گواهی خودامضا فقط برای مقصدی که «نشانی IP» خصوصی/لینک‌لوکال تأییدشده است
+        Assert(ModemHttpTransport.IsSelfSignedAcceptableFor("192.168.1.1"), "private IPv4 → self-signed accepted");
+        Assert(ModemHttpTransport.IsSelfSignedAcceptableFor("10.0.0.5"), "10/8 → self-signed accepted");
+        Assert(ModemHttpTransport.IsSelfSignedAcceptableFor("169.254.1.1"), "link-local → self-signed accepted");
+        Assert(ModemHttpTransport.IsSelfSignedAcceptableFor("127.0.0.1"), "loopback (legacy opt-in) → accepted");
+        Assert(ModemHttpTransport.IsSelfSignedAcceptableFor("[::1]"), "bracketed IPv6 loopback → accepted");
+        Assert(!ModemHttpTransport.IsSelfSignedAcceptableFor("8.8.8.8"), "public IP → self-signed must be rejected");
+        Assert(!ModemHttpTransport.IsSelfSignedAcceptableFor("example.com"), "public host → rejected");
+        Assert(!ModemHttpTransport.IsSelfSignedAcceptableFor("modem.local"), "hostname → only a fully valid certificate is accepted");
+        Assert(!ModemHttpTransport.IsSelfSignedAcceptableFor(""), "empty → rejected");
+        Assert(!ModemHttpTransport.IsSelfSignedAcceptableFor(null), "null → rejected");
+        return Task.CompletedTask;
+    }
+
+    private static async Task RebootPublicIpLiteralBlocked()
+    {
+        // بند ۴.۷: فرمان ریبوت با IP یا دامنه‌ی عمومی — پیش از هر اتصالی NotSent
+        LocalNet.ResetMci();
+        try
+        {
+            var r1 = await LocalNet.RebootMciAsync("8.8.8.8", 80, "admin", "secretpass", 1500, false);
+            Assert(r1.outcome == RebootOutcome.NotSent, "public IP must be NotSent; got " + r1.outcome);
+            Assert(r1.note.Contains("مجاز نیست"), "policy note expected: " + r1.note);
+            var r2 = await LocalNet.RebootMciAsync("example.com", 80, "admin", "secretpass", 1500, false);
+            Assert(r2.outcome == RebootOutcome.NotSent, "public domain must be NotSent; got " + r2.outcome);
+            // PolicyBlocked در طبقه‌بندی خطای ارسال = قطعاً ارسال‌نشده (NotSent)
+            Assert(LocalNet.ClassifySendFailure(ModemHttpTransport.PolicyBlockedPrefix + "x") == RebootOutcome.NotSent,
+                "policy-blocked error must classify as NotSent");
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    /// <summary>سرور loopback کوچک برای ثبت هدرهای خام درخواست — پاسخ ۲۰۰ یا Redirect به مقصد دلخواه</summary>
+    private sealed class HeaderCaptureServer : IAsyncDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly CancellationTokenSource _cts = new();
+        private readonly string? _redirectTo;
+        public int Port { get; }
+        public System.Collections.Generic.List<string> Heads { get; } = new();
+
+        public HeaderCaptureServer(string? redirectTo = null)
+        {
+            _redirectTo = redirectTo;
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _ = Task.Run(Loop);
+        }
+
+        private async Task Loop()
+        {
+            while (!_cts.IsCancellationRequested)
+            {
+                TcpClient c;
+                try { c = await _listener.AcceptTcpClientAsync(_cts.Token); }
+                catch { break; }
+                _ = Task.Run(() => Serve(c));
+            }
+        }
+
+        private async Task Serve(TcpClient client)
+        {
+            using (client)
+            {
+                try
+                {
+                    var s = client.GetStream();
+                    var sb = new StringBuilder();
+                    var one = new byte[1];
+                    while (!sb.ToString().Contains("\r\n\r\n", StringComparison.Ordinal))
+                    {
+                        int n = await s.ReadAsync(one, 0, 1, _cts.Token);
+                        if (n <= 0) return;
+                        sb.Append((char)one[0]);
+                    }
+                    lock (Heads) Heads.Add(sb.ToString());
+                    string resp = _redirectTo != null
+                        ? "HTTP/1.1 302 Found\r\nLocation: " + _redirectTo + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        : "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nok";
+                    await s.WriteAsync(Encoding.ASCII.GetBytes(resp), _cts.Token);
+                    await s.FlushAsync(_cts.Token);
+                }
+                catch { }
+            }
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            _cts.Cancel();
+            try { _listener.Stop(); } catch { }
+            return ValueTask.CompletedTask;
+        }
     }
 
     // ───────────── ریبوت خودکار: منطق تصمیم و تأیید (AutoRebootController) ─────────────
