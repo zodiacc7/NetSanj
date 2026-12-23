@@ -377,3 +377,10 @@ WAN، دستگاه‌ها و مهم: `net_statistics` روی HA6400 هم هست 
 - ۶ تست امنیتی جدید (مقصد عمومی، rebinding، نگهبان اتصال، Basic auth روی Redirect، TLS محلی، ریبوت IP عمومی) — CI run 51420006814 موفق: ۱۰۹ تست، ۰ شکست، ۰ هشدار.
 - عقب‌ماندگی شاخه از main رفع شد (ادغام a13d738 در c2f9ae7)؛ ۰ کامیت عقب، ۱۸ جلو؛ PR #13 باز/قابل‌ادغام؛ بدون Merge و بدون Release — تصمیم با کاربر. پاسخ: docs/modem-profile/REPORT4-RESPONSE.md.
 - نکته‌ی فنی: کلون ورک‌اسپیس shallow بود (shallow roots: 16dc6a6, a13d738) و اشاره‌گر شاخه یک‌بار به 16dc6a6 برگشته بود — با git reset --mixed به origin/arena/2b5305c9-netsanj و git fetch --unshallow بازیابی شد.
+
+
+## به‌روزرسانی ۲۰۲۶-۱۲-۲۳ — ادغام PR #13 و انتشار v2.0.0.pre.1 (با اجازه‌ی صریح کاربر)
+- کارهای امنیتی تکمیلی (۵ کامیت: 677608b..597ead5 — سخت‌گیری TLS) توسط سمت کاربر روی شاخه اضافه و PR #13 در main ادغام شد (main = 43d4b58، CI سبز).
+- انتشار با اجرای دستی Workflow: `gh workflow run release.yml --ref main -f version=2.0.0.pre.1` — run ‏51424897401 موفق (تست‌ها + Portable + Light + SHA256 + ساخت Release).
+- Release: v2.0.0.pre.1 — Pre-release، تگ روی 43d4b58 (سر main)، دارای NetSanj-Portable.exe (~۶۶MB) و NetSanj-Light.exe (~۱٫۱MB) و SHA256SUMS.txt؛ بدنه‌ی فارسی کامل درج شد.
+- Latest همچنان v1.6.1 (پایدار)؛ v1.7.0-pre.1 و v1.6.2-pre دست‌نخورده. تست سخت‌افزاری مودم واقعی (LT643/HA6400) هنوز انجام نشده — طبق گفته‌ی کاربر جداگانه انجام می‌شود.
