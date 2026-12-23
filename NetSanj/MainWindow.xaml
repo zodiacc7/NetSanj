@@ -781,22 +781,17 @@
                                 <CheckBox x:Name="AutoRebootCheck" Content="فعال‌سازی ریبوت خودکار هنگام قطعی اینترنت خارجی" Margin="0,10,0,0"/>
                                 <Grid Margin="0,8,0,0">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
-                                    <TextBlock x:Name="LblAutoRebootMinutes" Grid.Column="0" Text="مدت قطعی پیوسته قبل از ریبوت (دقیقه)" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="LblAutoRebootMinutes" Grid.Column="0" Text="مدت قطعی پیوسته قبل ریبوت(دقیقه):" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
                                     <TextBox x:Name="AutoRebootMinutesBox" Grid.Column="1" Text="5" PreviewTextInput="ProxyPort_PreviewTextInput"/>
                                 </Grid>
                                 <Grid Margin="0,8,0,0">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
-                                    <TextBlock x:Name="LblAutoRebootMax" Grid.Column="0" Text="حداکثر ریبوت در ۶ ساعت" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
-                                    <TextBox x:Name="AutoRebootMaxBox" Grid.Column="1" Text="2" PreviewTextInput="ProxyPort_PreviewTextInput"/>
-                                </Grid>
-                                <Grid Margin="0,8,0,0">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
-                                    <TextBlock x:Name="LblAutoRebootGap" Grid.Column="0" Text="حداقل فاصله بین دو ریبوت (ساعت)" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="LblAutoRebootGap" Grid.Column="0" Text="حداکثر 1 ریبوت در هر (ساعت):" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
                                     <TextBox x:Name="AutoRebootGapBox" Grid.Column="1" Text="3" PreviewTextInput="ProxyPort_PreviewTextInput"/>
                                 </Grid>
                                 <Grid Margin="0,8,0,0">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
-                                    <TextBlock x:Name="LblAutoRebootDaily" Grid.Column="0" Text="حداکثر ریبوت در ۲۴ ساعت (۰ = بدون سقف)" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="LblAutoRebootDaily" Grid.Column="0" Text="حداکثر ریبوت در هر 24 ساعت(0 = بدون سقف):" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
                                     <TextBox x:Name="AutoRebootDailyBox" Grid.Column="1" Text="0" PreviewTextInput="ProxyPort_PreviewTextInput"/>
                                 </Grid>
                                 <CheckBox x:Name="AutoRebootDryRunCheck" Content="حالت آزمایشی (Dry Run) — فقط گزارش تصمیم، بدون ارسال فرمان" Margin="0,10,0,0"/>

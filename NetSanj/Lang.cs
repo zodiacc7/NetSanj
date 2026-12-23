@@ -384,10 +384,10 @@ public static class Lang
     // ───────────── ریبوت خودکار مودم MCI ─────────────
     public static string AutoRebootSection => T("ریبوت خودکار مودم MCI", "MCI modem auto-reboot");
     public static string AutoRebootEnableLbl => T("فعال‌سازی ریبوت خودکار هنگام قطعی اینترنت خارجی", "Enable auto-reboot when external internet is down");
-    public static string AutoRebootMinutesLbl => T("مدت قطعی پیوسته قبل از ریبوت (دقیقه)", "Outage duration before reboot (minutes)");
-    public static string AutoRebootMaxLbl => T("حداکثر ریبوت در ۶ ساعت", "Max reboots per 6 hours");
-    public static string AutoRebootGapLbl => T("حداقل فاصله بین دو ریبوت (ساعت)", "Minimum gap between reboots (hours)");
-    public static string AutoRebootDailyLbl => T("حداکثر ریبوت در ۲۴ ساعت (۰ = بدون سقف)", "Max reboots per 24 hours (0 = no cap)");
+    // سه فیلد تنظیمات ریبوت خودکار — دقیقاً به شکل درخواستی کاربر
+    public static string AutoRebootMinutesLbl => T("مدت قطعی پیوسته قبل ریبوت(دقیقه):", "Continuous outage before reboot (minutes):");
+    public static string AutoRebootGapLbl => T("حداکثر 1 ریبوت در هر (ساعت):", "At most 1 reboot every (hours):");
+    public static string AutoRebootDailyLbl => T("حداکثر ریبوت در هر 24 ساعت(0 = بدون سقف):", "Max reboots per 24 hours (0 = no cap):");
     public static string AutoRebootDryRunLbl => T("حالت آزمایشی (Dry Run) — فقط گزارش تصمیم، بدون ارسال فرمان", "Dry-run mode — report decisions only, never send the command");
     public static string AutoRebootDryRunActive => T("حالت آزمایشی فعال است — فرمانی ارسال نمی‌شود.", "Dry-run is active — no command will be sent.");
     public static string AutoRebootNote => T(

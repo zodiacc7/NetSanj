@@ -280,10 +280,14 @@ public sealed class NetMonitor
         _reboot.ObserveExternal(allLost, dnsResolves, ipPathOpen, snap.Time);
 
         // محدودیت‌های قابل تنظیم کاربر — پیش از هر تصمیم از تنظیمات خوانده می‌شوند
+        // محدودیت‌ها از سه فیلد کاربر: «حداکثر 1 ریبوت در هر N ساعت» یعنی هم فاصله‌ی N ساعته و هم
+        // سقف سازگار در بازه‌ی ۶ ساعته (ceil(6/N)) — تا برچسب رابط گمراه‌کننده نباشد.
+        // با مقدار پیش‌فرض N=3 همان «۲ ریبوت در ۶ ساعت» قبلی به‌دست می‌آید (رفتار پیش‌فرض تغییر نمی‌کند).
+        int gapHours = Math.Clamp(Settings.AutoRebootMinGapHours, 1, 24);
         _reboot.Limits = new RebootLimits
         {
-            MaxPerWindow = Math.Clamp(Settings.AutoRebootMaxPerWindow, 1, 5),
-            MinGap = TimeSpan.FromHours(Math.Clamp(Settings.AutoRebootMinGapHours, 1, 24)),
+            MaxPerWindow = Math.Clamp((int)Math.Ceiling(6.0 / gapHours), 1, 6),
+            MinGap = TimeSpan.FromHours(gapHours),
             MaxPerDay = Math.Clamp(Settings.AutoRebootDailyMax, 0, 10)
         };
 

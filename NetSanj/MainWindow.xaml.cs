@@ -244,7 +244,6 @@ public partial class MainWindow : Window
         LblAutoRebootSection.Text = Lang.AutoRebootSection;
         AutoRebootCheck.Content = Lang.AutoRebootEnableLbl;
         LblAutoRebootMinutes.Text = Lang.AutoRebootMinutesLbl;
-        LblAutoRebootMax.Text = Lang.AutoRebootMaxLbl;
         LblAutoRebootGap.Text = Lang.AutoRebootGapLbl;
         LblAutoRebootDaily.Text = Lang.AutoRebootDailyLbl;
         AutoRebootDryRunCheck.Content = Lang.AutoRebootDryRunLbl;
@@ -305,7 +304,6 @@ public partial class MainWindow : Window
         SignalPathBox.Text = _settings.ModemSignalPath;
         AutoRebootCheck.IsChecked = _settings.AutoRebootEnabled;
         AutoRebootMinutesBox.Text = _settings.AutoRebootOutageMinutes.ToString();
-        AutoRebootMaxBox.Text = _settings.AutoRebootMaxPerWindow.ToString();
         AutoRebootGapBox.Text = _settings.AutoRebootMinGapHours.ToString();
         AutoRebootDailyBox.Text = _settings.AutoRebootDailyMax.ToString();
         AutoRebootDryRunCheck.IsChecked = _settings.AutoRebootDryRun;
@@ -358,8 +356,6 @@ public partial class MainWindow : Window
         _settings.AutoRebootEnabled = AutoRebootCheck.IsChecked == true;
         _settings.AutoRebootOutageMinutes = int.TryParse(AutoRebootMinutesBox.Text.Trim(), out int rebootMinutes) ? Math.Clamp(rebootMinutes, 1, 60) : 5;
         AutoRebootMinutesBox.Text = _settings.AutoRebootOutageMinutes.ToString();
-        _settings.AutoRebootMaxPerWindow = int.TryParse(AutoRebootMaxBox.Text.Trim(), out int rebootMax) ? Math.Clamp(rebootMax, 1, 5) : 2;
-        AutoRebootMaxBox.Text = _settings.AutoRebootMaxPerWindow.ToString();
         _settings.AutoRebootMinGapHours = int.TryParse(AutoRebootGapBox.Text.Trim(), out int rebootGap) ? Math.Clamp(rebootGap, 1, 24) : 3;
         AutoRebootGapBox.Text = _settings.AutoRebootMinGapHours.ToString();
         _settings.AutoRebootDailyMax = int.TryParse(AutoRebootDailyBox.Text.Trim(), out int rebootDaily) ? Math.Clamp(rebootDaily, 0, 10) : 0;
