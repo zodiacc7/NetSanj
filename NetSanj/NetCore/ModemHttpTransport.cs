@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 
 namespace NetSanj;
 
@@ -52,9 +53,10 @@ public static class ModemHttpTransport
         // ── بند ۴.۵ گزارش چهارم: پذیرش گواهی خودامضا فقط برای مقصد محلی تأییدشده ──
         // خطای گواهی فقط وقتی پذیرفته می‌شود که مقصد، «نشانی IP خصوصی/لینک‌لوکال» باشد؛
         // برای نام میزبان (حتی محلی) یا هر مقصد دیگر، گواهی باید کاملاً معتبر باشد.
-        handler.SslOptions.RemoteCertificateValidationCallback = (sender, _, _, errors) =>
+        handler.SslOptions.RemoteCertificateValidationCallback = (sender, certificate, chain, errors) =>
             errors == SslPolicyErrors.None ||
-            IsSelfSignedAcceptableFor((sender as SslStream)?.TargetHostName);
+            IsLocalSelfSignedCertificateAcceptable(
+                (sender as SslStream)?.TargetHostName, certificate, chain, errors);
 
         // ── بند ۴.۳ و ۴.۴: سیاست مقصد «در خود لایه»، در لحظه‌ی هر اتصال ──
         // نام میزبان پیش از DNS رد می‌شود؛ همه‌ی IPهای حل‌شده باید مجاز باشند؛ و اتصال
@@ -139,6 +141,42 @@ public static class ModemHttpTransport
         if (string.IsNullOrWhiteSpace(targetHost)) return false;
         string bare = targetHost.Trim('[', ']');
         return IPAddress.TryParse(bare, out var ip) && ModemTargetPolicy.IsPrivateIp(ip, LegacyAllowLoopback);
+    }
+
+    /// <summary>
+    /// Accept only a genuinely self-signed, currently-valid certificate for a private IP literal.
+    /// The only tolerated validation findings are UntrustedRoot and (for modem IP endpoints)
+    /// name mismatch. Expiry, revocation, partial chains, invalid signatures and all other
+    /// chain/policy errors remain fatal.
+    /// </summary>
+    internal static bool IsLocalSelfSignedCertificateAcceptable(
+        string? targetHost, System.Security.Cryptography.X509Certificates.X509Certificate? certificate,
+        X509Chain? chain, SslPolicyErrors errors)
+    {
+        if (!IsSelfSignedAcceptableFor(targetHost) || certificate == null || chain == null)
+            return false;
+
+        const SslPolicyErrors allowedErrors =
+            SslPolicyErrors.RemoteCertificateChainErrors |
+            SslPolicyErrors.RemoteCertificateNameMismatch;
+        if ((errors & ~allowedErrors) != 0 ||
+            (errors & SslPolicyErrors.RemoteCertificateChainErrors) == 0)
+            return false;
+
+        using var cert = certificate as X509Certificate2 ?? new X509Certificate2(certificate);
+        var now = DateTime.UtcNow;
+        if (now < cert.NotBefore.ToUniversalTime() || now > cert.NotAfter.ToUniversalTime())
+            return false;
+        if (!cert.SubjectName.RawData.SequenceEqual(cert.IssuerName.RawData))
+            return false;
+        if (chain.ChainElements.Count != 1 ||
+            !chain.ChainElements[0].Certificate.RawData.SequenceEqual(cert.RawData))
+            return false;
+        if (chain.ChainStatus.Length == 0 ||
+            chain.ChainStatus.Any(status => status.Status != X509ChainStatusFlags.UntrustedRoot))
+            return false;
+
+        return true;
     }
 
     /// <summary>هم‌مبدأ؟ (scheme + host + port) — معیار دنبال‌کردن امن Redirect؛ غیرهم‌مبدأ هرگز دنبال نمی‌شود</summary>
