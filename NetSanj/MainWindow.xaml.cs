@@ -230,6 +230,12 @@ public partial class MainWindow : Window
         LblDataSection.Text = Lang.AboutData;
         DataNote.Text = Lang.DataNote;
         LblDataPath.Text = Lang.DataPathLbl;
+        LblAutoRebootSection.Text = Lang.AutoRebootSection;
+        AutoRebootCheck.Content = Lang.AutoRebootEnableLbl;
+        LblAutoRebootMinutes.Text = Lang.AutoRebootMinutesLbl;
+        AutoRebootNote.Text = Lang.AutoRebootNote;
+        LblAutoRebootStatusTitle.Text = Lang.AutoRebootStatusTitle;
+        UpdateAutoRebootStatus();
         FooterVersion.Text = "NetSanj " + Lang.AppVersion;
 
         UpdateTrayMenu();
@@ -349,6 +355,7 @@ public partial class MainWindow : Window
 
         SettingsStore.Save(_settings);
         ApplyStartup(_settings.StartWithWindows);
+        UpdateAutoRebootStatus();
     }
 
     private void BtnSaveSettings_Click(object sender, RoutedEventArgs e)
@@ -534,9 +541,51 @@ public partial class MainWindow : Window
         catch { }
     }
 
+    /// <summary>
+    /// وضعیت ریبوت خودکار: آخرین تلاش، نتیجه، تأیید، تعداد در بازه، علت جلوگیری و زودترین ریبوت بعدی (گزارش ۶.۳)
+    /// </summary>
+    private void UpdateAutoRebootStatus()
+    {
+        var st = _monitor.RebootStatus;
+        if (st.LastTryAt == null)
+        {
+            AutoRebootStatus.Text = Lang.AutoRebootNever;
+            return;
+        }
+
+        var parts = new List<string>
+        {
+            Lang.AutoRebootLastTry(st.LastTryAt.Value) + " — " + Lang.RebootOutcomeText(st.LastOutcome ?? RebootOutcome.NotSent)
+        };
+        string verify = Lang.RebootVerifyText(st.Verify);
+        if (verify.Length > 0) parts.Add(verify);
+        parts.Add(Lang.AutoRebootAttempts(st.AttemptsInWindow));
+        if (st.OutageMinutes >= 0)
+            parts.Add(Lang.AutoRebootOutage(st.OutageMinutes, st.ThresholdMinutes));
+
+        string block = Lang.RebootBlockText(st.LastBlock);
+        if (block.Length > 0 &&
+            st.LastBlock is RebootBlockReason.PendingVerification or RebootBlockReason.DnsOnlyFailure
+                or RebootBlockReason.RateLimited or RebootBlockReason.CooldownActive
+                or RebootBlockReason.BelowThreshold or RebootBlockReason.MissingCredentials
+                or RebootBlockReason.ModemNotReady or RebootBlockReason.GatewayDown)
+            parts.Add(block);
+
+        if (st.NextAllowedAt is DateTime next)
+        {
+            var span = next - DateTime.Now;
+            if (span < TimeSpan.Zero) span = TimeSpan.Zero;
+            if (st.Pending || st.LastBlock is RebootBlockReason.CooldownActive or RebootBlockReason.RateLimited or RebootBlockReason.PendingVerification)
+                parts.Add(Lang.AutoRebootNext(span));
+        }
+
+        AutoRebootStatus.Text = string.Join(Environment.NewLine, parts);
+    }
+
     private void Render(Snapshot s)
     {
         _last = s;
+        UpdateAutoRebootStatus();
 
         var color = s.Level switch
         {

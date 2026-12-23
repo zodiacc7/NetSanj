@@ -40,11 +40,30 @@ public sealed class NetMonitor
 
     // ── تاریخچه رویدادها (تعداد بررسی‌های هر وضعیت؛ برای خلاصه ۲۴ ساعت) ──
     private readonly Queue<(DateTime t, int level, VpnStatus vpn)> _events = new();
-    private DateTime _externalOutageSince = DateTime.MinValue;
-    private DateTime _lastAutoRebootAt = DateTime.MinValue;
-    private readonly Queue<DateTime> _autoReboots = new();
 
-    public NetMonitor(AppSettings settings) { Settings = settings; }
+    // ── ریبوت خودکار: منطق تصمیم و تأیید در AutoRebootController (جدا و بدون I/O تا تست‌پذیر بماند) ──
+    private readonly AutoRebootController _reboot;
+    private RebootBlockReason _lastLoggedRebootBlock = RebootBlockReason.Allow;
+
+    public NetMonitor(AppSettings settings)
+    {
+        Settings = settings;
+        // محدودیت‌ها و وضعیت Pending از تنظیمات بازیابی می‌شوند تا با Restart برنامه دور زده نشوند (گزارش ۵.۲)
+        RebootOutcome? restoredOutcome =
+            Enum.TryParse<RebootOutcome>(settings.LastAutoRebootOutcome, out var o) ? o : (RebootOutcome?)null;
+        RebootVerify restoredVerify =
+            Enum.TryParse<RebootVerify>(settings.LastAutoRebootVerify, out var v) ? v : RebootVerify.None;
+        _reboot = new AutoRebootController(
+            settings.AutoRebootHistory,
+            settings.LastAutoRebootAt,
+            restoredOutcome,
+            restoredVerify,
+            settings.LastAutoRebootNote);
+    }
+
+    /// <summary>وضعیت زنده‌ی ریبوت خودکار برای نمایش در رابط کاربری</summary>
+    public RebootStatusInfo RebootStatus =>
+        _reboot.Status(DateTime.Now, Settings.AutoRebootOutageMinutes, Settings.AutoRebootEnabled);
 
     public bool Running => _loop != null && !_loop.IsCompleted;
 
@@ -232,56 +251,76 @@ public sealed class NetMonitor
 
     private async Task CheckAutoRebootAsync(Snapshot snap, CancellationToken ct)
     {
-        if (!Settings.AutoRebootEnabled || !Settings.LocalEnabled)
-        {
-            _externalOutageSince = DateTime.MinValue;
-            return;
-        }
+        // ── تأیید غیرمستقیم نتیجه‌ی فرمان قبلی — حتی وقتی ارسال جدید مجاز نیست (گزارش ۵.۱) ──
+        _reboot.ObserveGateway(snap.Local?.GatewayReachable == true, snap.Time);
+        _reboot.ObserveUptime(AutoRebootController.ParseUptimeSeconds(snap.Modem?.Uptime), snap.Time);
+        _reboot.ObserveInternet(snap.Intl.Ok, snap.Time);
 
-        bool externalDown = snap.Intl.SampleCount > 0 && snap.Intl.LostCount >= snap.Intl.SampleCount;
-        bool gatewayAlive = snap.Local?.GatewayReachable == true;
-        if (!externalDown || !gatewayAlive)
+        // ── تفکیک خرابی DNS از قطعی کامل اینترنت (گزارش ۵.۳) ──
+        bool allLost = snap.Intl.SampleCount > 0 && snap.Intl.LostCount >= snap.Intl.SampleCount;
+        bool? ipReachable = null;
+        if (allLost && Settings.AutoRebootEnabled && Settings.LocalEnabled)
         {
-            _externalOutageSince = DateTime.MinValue;
-            return;
+            ipReachable = await Net.IpReachableAsync(ct);
+            snap.Intl.DnsFailure = ipReachable == true;
         }
+        _reboot.ObserveExternal(allLost, ipReachable, snap.Time);
 
-        if (_externalOutageSince == DateTime.MinValue) _externalOutageSince = snap.Time;
         int threshold = Math.Clamp(Settings.AutoRebootOutageMinutes, 1, 60);
-        if ((snap.Time - _externalOutageSince).TotalMinutes < threshold) return;
-
-        while (_autoReboots.Count > 0 && snap.Time - _autoReboots.Peek() > TimeSpan.FromHours(6))
-            _autoReboots.Dequeue();
-        if (_autoReboots.Count >= 2 ||
-            (_lastAutoRebootAt != DateTime.MinValue && snap.Time - _lastAutoRebootAt < TimeSpan.FromHours(3)))
-            return;
-
-        if (snap.Modem?.MciDetected != true || !snap.Modem.Readable ||
-            string.IsNullOrWhiteSpace(Settings.ModemLoginUser) || string.IsNullOrEmpty(Settings.ModemLoginPass))
+        var reason = _reboot.Evaluate(new RebootFacts
         {
-            Log?.Invoke("ریبوت خودکار انجام نشد: مودم MCI احراز هویت نشده یا اطلاعات ورود در دسترس نیست");
-            _externalOutageSince = snap.Time;
+            Enabled = Settings.AutoRebootEnabled,
+            LocalOn = Settings.LocalEnabled,
+            GatewayAlive = snap.Local?.GatewayReachable == true,
+            ModemReady = snap.Modem is { MciDetected: true, Readable: true },
+            CredsPresent = !string.IsNullOrWhiteSpace(Settings.ModemLoginUser) && !string.IsNullOrEmpty(Settings.ModemLoginPass),
+            GatewayIp = snap.Local?.GatewayIp ?? "",
+            ThresholdMinutes = threshold
+        }, snap.Time);
+
+        if (reason != RebootBlockReason.Allow)
+        {
+            // فقط دلایل مهم، یک بار گفته می‌شوند (نه در هر بررسی) — بقیه در وضعیت ریبوت رابط می‌آیند
+            if (reason != _lastLoggedRebootBlock)
+            {
+                if (reason == RebootBlockReason.PendingVerification)
+                    Log?.Invoke("ریبوت خودکار: نتیجه‌ی فرمان قبلی هنوز معلوم نیست؛ فرمان تکراری ارسال نمی‌شود");
+                else if (reason == RebootBlockReason.DnsOnlyFailure)
+                    Log?.Invoke("ریبوت خودکار انجام نشد: نمونه‌ها شکستند ولی IP در دسترس است — مشکل DNS است، نه قطعی اینترنت");
+                _lastLoggedRebootBlock = reason;
+            }
+            if (_reboot.Dirty) PersistRebootState();
             return;
         }
+        _lastLoggedRebootBlock = RebootBlockReason.Allow;
 
         string host = snap.Local!.GatewayIp;
-        if (string.IsNullOrWhiteSpace(host)) return;
         Log?.Invoke($"اینترنت خارجی {threshold} دقیقه قطع و Gateway پاسخ‌گو است؛ ارسال فرمان ریبوت نرم مودم");
-        var reboot = await LocalNet.RebootMciAsync(host, Settings.GatewayHttpPort,
+        var (outcome, note) = await LocalNet.RebootMciAsync(host, Settings.GatewayHttpPort,
             Settings.ModemLoginUser, Settings.ModemLoginPass, Math.Clamp(Settings.TimeoutMs, 2500, 10000),
             Settings.ModemHttpsFirst, ct);
-        if (reboot.ok)
+
+        // هر فرمان «ارسال‌شده» (موفق یا نامشخص) ثبت می‌شود تا در محدودیت‌ها شمرده شود
+        _reboot.RecordAttempt(outcome, note, snap.Time);
+        PersistRebootState();
+        Log?.Invoke(outcome switch
         {
-            _lastAutoRebootAt = snap.Time;
-            _autoReboots.Enqueue(snap.Time);
-            _externalOutageSince = DateTime.MinValue;
-            Log?.Invoke("ریبوت خودکار: " + reboot.note);
-        }
-        else
-        {
-            Log?.Invoke("ریبوت خودکار ناموفق بود: " + reboot.note);
-            _externalOutageSince = snap.Time;
-        }
+            RebootOutcome.Succeeded => "ریبوت خودکار: " + note,
+            RebootOutcome.Indeterminate => "ریبوت خودکار — نتیجه نامشخص: " + note + "؛ تا مشخص شدن وضعیت مودم فرمان تکراری نمی‌رود",
+            _ => "ریبوت خودکار انجام نشد: " + note
+        });
+    }
+
+    /// <summary>پایدارسازی تاریخچه و وضعیت ریبوت در settings.json تا با Restart برنامه دور زده نشود</summary>
+    private void PersistRebootState()
+    {
+        Settings.AutoRebootHistory = _reboot.History.ToList();
+        Settings.LastAutoRebootAt = _reboot.LastTryAt;
+        Settings.LastAutoRebootOutcome = _reboot.LastOutcome?.ToString() ?? "";
+        Settings.LastAutoRebootVerify = _reboot.Verify.ToString();
+        Settings.LastAutoRebootNote = _reboot.LastNote;
+        SettingsStore.Save(Settings);
+        _reboot.ClearDirty();
     }
 
     private static async Task<List<double?>> SampleIntlHostAsync(string host, CancellationToken ct)

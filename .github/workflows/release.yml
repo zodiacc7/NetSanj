@@ -48,7 +48,7 @@ jobs:
             raw_version="${{ github.event.inputs.version }}"
             tag="v${raw_version}"
           else
-            raw_version="1.6.2.pre"
+            raw_version="1.6.3.pre"
             tag="v${raw_version}"
           fi
           # NuGet requires prerelease identifiers after a hyphen, not a dot.

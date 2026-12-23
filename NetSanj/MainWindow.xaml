@@ -753,15 +753,18 @@
 
                             <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,16,0,14"/>
 
-                            <TextBlock Text="ریبوت خودکار مودم MCI" Style="{StaticResource H2}"/>
+                            <TextBlock x:Name="LblAutoRebootSection" Text="ریبوت خودکار مودم MCI" Style="{StaticResource H2}"/>
                             <CheckBox x:Name="AutoRebootCheck" Content="فعال‌سازی ریبوت خودکار هنگام قطعی اینترنت خارجی" Margin="0,10,0,0"/>
                             <Grid Margin="0,8,0,0">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="مدت قطعی پیوسته قبل از ریبوت (دقیقه)" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="LblAutoRebootMinutes" Grid.Column="0" Text="مدت قطعی پیوسته قبل از ریبوت (دقیقه)" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
                                 <TextBox x:Name="AutoRebootMinutesBox" Grid.Column="1" Text="5" PreviewTextInput="ProxyPort_PreviewTextInput"/>
                             </Grid>
-                            <TextBlock Style="{StaticResource Muted}" Margin="0,6,0,0" TextWrapping="Wrap"
+                            <TextBlock x:Name="AutoRebootNote" Style="{StaticResource Muted}" Margin="0,6,0,0" TextWrapping="Wrap"
                                        Text="فقط با قطع کامل تست‌های خارجی و پاسخ‌گویی Gateway. حداکثر ۲ بار در ۶ ساعت و با فاصله حداقل ۳ ساعت؛ فقط ریبوت نرم، بدون بازنشانی کارخانه."/>
+                            <TextBlock x:Name="LblAutoRebootStatusTitle" Style="{StaticResource Muted}" FontWeight="SemiBold" Margin="0,12,0,0" TextWrapping="Wrap"
+                                       Text="وضعیت ریبوت خودکار"/>
+                            <TextBlock x:Name="AutoRebootStatus" Style="{StaticResource Muted}" Margin="0,4,0,0" TextWrapping="Wrap" Text=""/>
 
                             <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,16,0,14"/>
 

@@ -48,7 +48,15 @@ public static partial class LocalNet
         public string Stok = "";
         public DateTime Born = DateTime.Now;
         public bool LoggedIn;
-        public void Dispose() => Http.Dispose();
+
+        public void Dispose()
+        {
+            // پاک‌سازی اطلاعات نشست (گزارش ۵.۶) — توکن و نشانه‌های نشست نباید بیش از حد لازم در حافظه بمانند
+            Stok = "";
+            LoggedIn = false;
+            Key = "";
+            Http.Dispose();
+        }
     }
 
     private static readonly object MciLock = new();
@@ -974,36 +982,69 @@ public static partial class LocalNet
     /// تشخیص + خواندن از مودم MCI. اگر دستگاه MCI نباشد <c>null</c> برمی‌گرداند تا مسیرهای عمومی امتحان شوند.
     /// بدون رمز، فقط سطح سیگنال (۰..۷) از topicons خوانده می‌شود — برای همین توکن نیاز نیست.
     /// </summary>
-    /// <summary>ارسال ریبوت نرم از طریق همان نشست MCI؛ هرگز RestoreDefault را فراخوانی نمی‌کند.</summary>
-    public static async Task<(bool ok, string note)> RebootMciAsync(
+    /// <summary>
+    /// ارسال ریبوت نرم از طریق همان نشست MCI؛ هرگز RestoreDefault را فراخوانی نمی‌کند.
+    /// نتیجه فقط «موفق/ناموفق» نیست (گزارش ۵.۱):
+    ///   • <see cref="RebootOutcome.Succeeded"/> — پاسخ موفق HTTP رسید.
+    ///   • <see cref="RebootOutcome.Indeterminate"/> — فرمان ارسال شد ولی پاسخی نرسید؛ مودم ممکن است ریبوت کرده باشد.
+    ///   • <see cref="RebootOutcome.Rejected"/> — پاسخ قطعی «رد» (HTTP خطا یا صفحه‌ی ورود).
+    ///   • <see cref="RebootOutcome.NotSent"/> — فرمان اصلاً ارسال نشد (نشست/توکن آماده نشد).
+    /// </summary>
+    public static async Task<(RebootOutcome outcome, string note)> RebootMciAsync(
         string host, int port, string user, string pass, int timeoutMs, bool httpsFirst,
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(user) || string.IsNullOrEmpty(pass))
-            return (false, "آدرس یا اطلاعات ورود مودم تنظیم نشده است");
+            return (RebootOutcome.NotSent, "آدرس یا اطلاعات ورود مودم تنظیم نشده است");
 
         string preferredBase = httpsFirst ? $"https://{host}:443" : $"http://{host}:{port}";
         var ctx = await AcquireAsync(host, port, user, pass, timeoutMs, ct, preferredBase);
         if (ctx == null)
-            return (false, MciNote.Length > 0 ? MciNote : "نشست ورود مودم برقرار نشد");
+            return (RebootOutcome.NotSent, MciNote.Length > 0 ? MciNote : "نشست ورود مودم برقرار نشد");
         if (string.IsNullOrWhiteSpace(ctx.Stok))
-            return (false, "توکن X-Stok مودم دریافت نشد؛ ریبوت انجام نشد");
+        {
+            ctx.Dispose();
+            return (RebootOutcome.NotSent, "توکن X-Stok مودم دریافت نشد؛ ریبوت انجام نشد");
+        }
 
         var result = await SendAsync(ctx.Http, HttpMethod.Post,
             ctx.Base + "/cgi-bin/systemreboot.cgi", "Command=Reset", ctx.Stok, ct,
             referer: ctx.Base + "/system_reboot.html", xhr: true);
 
-        // قطع ارتباط در پاسخ reboot طبیعی است؛ فقط پاسخ موفق HTTP را موفقیت قطعی می‌دانیم.
-        bool sent = result.ok && result.code is >= 200 and < 400;
-        if (!sent) return (false, "ارسال فرمان ریبوت ناموفق بود: " + result.err + " (HTTP " + result.code + ")");
+        RebootOutcome outcome;
+        string note;
+        if (!result.ok)
+        {
+            // فرمان به مودم رسیده و پاسخی نیامده — دقیقاً همان حالتی که مودم فرمان را گرفته و
+            // پیش از پاسخ ارتباط را بریده باشد. نتیجه نامشخص است و فرمان تکراری نمی‌رود.
+            outcome = RebootOutcome.Indeterminate;
+            note = "فرمان ریبوت ارسال شد ولی پاسخی نرسید (" +
+                   (result.err.Length > 0 ? result.err : "قطع ارتباط") + ")؛ نتیجه نامشخص است";
+        }
+        else if (LooksLikeHtmlLogin(result.body) || LooksLikeMciFamilyLogin(result.body))
+        {
+            // وب‌سرور catch-all مودم به درخواست بدون نشست، صفحه‌ی ورود می‌دهد — یعنی فرمان اجرا نشده
+            outcome = RebootOutcome.Rejected;
+            note = "مودم به‌جای پاسخ فرمان، صفحه‌ی ورود برگرداند (نشست منقضی شده)؛ ریبوت انجام نشد";
+        }
+        else if (result.code is >= 200 and < 400)
+        {
+            outcome = RebootOutcome.Succeeded;
+            note = "فرمان Command=Reset ارسال و پاسخ موفق دریافت شد؛ قطع ارتباط مودم طبیعی است";
+        }
+        else
+        {
+            outcome = RebootOutcome.Rejected;
+            note = "مودم فرمان ریبوت را رد کرد (HTTP " + result.code + ")؛ ریبوت انجام نشد";
+        }
 
         lock (MciLock)
         {
             if (ReferenceEquals(_mci, ctx)) _mci = null;
-            _mciLastNote = "فرمان ریبوت ارسال شد";
+            _mciLastNote = outcome == RebootOutcome.Succeeded ? "فرمان ریبوت ارسال شد" : note;
         }
         ctx.Dispose();
-        return (true, "فرمان Command=Reset ارسال شد؛ قطع ارتباط مودم طبیعی است");
+        return (outcome, note);
     }
 
     public static async Task<(LinkSignal signal, ModemStats stats)?> ReadMciAsync(

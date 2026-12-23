@@ -270,6 +270,34 @@ public static class Net
     private static bool IsChunked(string head) =>
         head.Contains("Transfer-Encoding: chunked", StringComparison.OrdinalIgnoreCase);
 
+    // ───────────── بررسی اتصال IP بدون DNS (تفکیک خرابی DNS از قطعی کامل) ─────────────
+
+    /// <summary>
+    /// آیا دست‌کم یک مسیر IP مستقیم باز است؟ (TCP خام، بدون DNS و بدون پروکسی)
+    /// وقتی همه‌ی نمونه‌های HTTP شکست می‌خورند، این تست می‌گوید مشکل از DNS است یا اینترنت واقعاً قطع است.
+    /// </summary>
+    public static async Task<bool> IpReachableAsync(CancellationToken ct)
+    {
+        var targets = new (string ip, int port)[] { ("1.1.1.1", 443), ("8.8.8.8", 53), ("9.9.9.9", 443) };
+        var tasks = targets.Select(t => TcpProbeAsync(t.ip, t.port, 2500, ct)).ToArray();
+        var results = await Task.WhenAll(tasks);
+        return results.Any(ok => ok);
+    }
+
+    /// <summary>فقط باز شدن اتصال TCP؛ برای تشخیص «مسیر IP باز است»</summary>
+    public static async Task<bool> TcpProbeAsync(string ip, int port, int timeoutMs, CancellationToken ct)
+    {
+        try
+        {
+            using var tcp = new TcpClient { NoDelay = true };
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(Math.Max(500, timeoutMs));
+            await tcp.ConnectAsync(ip, port, cts.Token);
+            return tcp.Connected;
+        }
+        catch { return false; }
+    }
+
     // ───────────── مدل بدون اتصال (برای مقاصد گوناگون) ─────────────
 
     /// <summary>زمان TCP+TLS+پاسخ برای یک درخواست کامل؛ اتصال بسته می‌شود.</summary>

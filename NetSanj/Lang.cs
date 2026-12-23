@@ -353,7 +353,50 @@ public static class Lang
     public static string ResetSettingsBody => T("همه تنظیمات به مقادیر پیش‌فرض برمی‌گردد. تاریخچه پاک نمی‌شود.", "All settings return to defaults. History is kept.");
     public static string ResetDone => T("تنظیمات به پیش‌فرض برگشت", "Settings were reset");
     public static string DataPathLbl => T("محل ذخیره تنظیمات و تاریخچه", "Settings and history are stored in");
-    public static string AppVersion => "1.6.2.pre";
+    public static string AppVersion => "1.6.3.pre";
+
+    // ───────────── ریبوت خودکار مودم MCI ─────────────
+    public static string AutoRebootSection => T("ریبوت خودکار مودم MCI", "MCI modem auto-reboot");
+    public static string AutoRebootEnableLbl => T("فعال‌سازی ریبوت خودکار هنگام قطعی اینترنت خارجی", "Enable auto-reboot when external internet is down");
+    public static string AutoRebootMinutesLbl => T("مدت قطعی پیوسته قبل از ریبوت (دقیقه)", "Outage duration before reboot (minutes)");
+    public static string AutoRebootNote => T(
+        "فقط با قطع کامل تست‌های خارجی و پاسخ‌گویی Gateway. حداکثر ۲ بار در ۶ ساعت و با فاصله حداقل ۳ ساعت؛ فقط ریبوت نرم، بدون بازنشانی کارخانه.",
+        "Only on a full external outage while the gateway answers. At most 2 reboots per 6 hours, 3 hours apart; soft reboot only — never factory reset.");
+    public static string AutoRebootStatusTitle => T("وضعیت ریبوت خودکار", "Auto-reboot status");
+    public static string AutoRebootNever => T("هنوز فرمان ریبوتی ارسال نشده است.", "No reboot command has been sent yet.");
+    public static string AutoRebootLastTry(DateTime t) => T($"آخرین تلاش: {t:yyyy-MM-dd HH:mm}", $"Last attempt: {t:yyyy-MM-dd HH:mm}");
+    public static string AutoRebootAttempts(int n) => T($"ریبوت در ۶ ساعت اخیر: {n} از ۲", $"Reboots in the last 6 h: {n} of 2");
+    public static string AutoRebootOutage(double minutes, int threshold) =>
+        T($"مدت قطعی جاری: {minutes:0} دقیقه (آستانه: {threshold} دقیقه)", $"Current outage: {minutes:0} min (threshold: {threshold} min)");
+    public static string AutoRebootNext(TimeSpan inTime) =>
+        T($"زودترین زمان ریبوت بعدی: پس از {Duration(inTime)}", $"Earliest next reboot: in {Duration(inTime)}");
+    public static string RebootOutcomeText(RebootOutcome o) => o switch
+    {
+        RebootOutcome.Succeeded => T("پاسخ موفق دریافت شد", "acknowledged by modem"),
+        RebootOutcome.Indeterminate => T("نتیجه نامشخص (پاسخی نرسید)", "unknown (no reply)"),
+        RebootOutcome.Rejected => T("رد شد", "rejected"),
+        _ => T("ارسال نشد", "not sent")
+    };
+    public static string RebootVerifyText(RebootVerify v) => v switch
+    {
+        RebootVerify.Pending => T("در انتظار تأیید — ارسال مجدد ممنوع", "awaiting verification — resend blocked"),
+        RebootVerify.Confirmed => T("ریبوت تأیید شد", "reboot confirmed"),
+        RebootVerify.Recovered => T("اینترنت برگشت", "internet recovered"),
+        RebootVerify.Unknown => T("تأیید نشد (نامعلوم)", "unverified"),
+        _ => ""
+    };
+    public static string RebootBlockText(RebootBlockReason r) => r switch
+    {
+        RebootBlockReason.PendingVerification => T("در انتظار نتیجه‌ی فرمان قبلی", "waiting for the previous command's result"),
+        RebootBlockReason.DnsOnlyFailure => T("مشکل DNS — ریبوت انجام نمی‌شود", "DNS problem — no reboot"),
+        RebootBlockReason.RateLimited => T("سقف ۲ ریبوت در ۶ ساعت پر است", "2-reboot / 6-hour limit reached"),
+        RebootBlockReason.CooldownActive => T("فاصله‌ی ۳ ساعته بین ریبوت‌ها", "3-hour gap between reboots"),
+        RebootBlockReason.BelowThreshold => T("قطعی هنوز به آستانه نرسیده", "outage below threshold"),
+        RebootBlockReason.GatewayDown => T("Gateway در دسترس نیست", "gateway unreachable"),
+        RebootBlockReason.ModemNotReady => T("مودم MCI آماده نیست", "MCI modem not ready"),
+        RebootBlockReason.MissingCredentials => T("اطلاعات ورود مودم تنظیم نشده", "modem credentials missing"),
+        _ => ""
+    };
 
     /// <summary>برچسب منبع دادهٔ سیگنال — جدا از عنوان کارت، تا روی هم نیفتند</summary>
     public static string SigSourceNote(string source) => T($"منبع داده: {source}", $"data source: {source}");

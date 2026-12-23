@@ -41,6 +41,13 @@ public sealed class AppSettings
     public bool AutoRebootEnabled { get; set; } = false;
     public int AutoRebootOutageMinutes { get; set; } = 5;
 
+    // ── تاریخچه‌ی پایدار ریبوت خودکار (گزارش ۵.۲) — محدودیت‌ها نباید با Restart برنامه دور زده شوند ──
+    public List<DateTime> AutoRebootHistory { get; set; } = new();   // فرمان‌های «ارسال‌شده» (موفق/نامشخص)
+    public DateTime? LastAutoRebootAt { get; set; }                  // آخرین تلاش ارسال (هر نتیجه‌ای)
+    public string LastAutoRebootOutcome { get; set; } = "";          // نام RebootOutcome
+    public string LastAutoRebootVerify { get; set; } = "";           // نام RebootVerify
+    public string LastAutoRebootNote { get; set; } = "";
+
     public string[] DomesticSites { get; set; } =
     {
         "www.digikala.com",
@@ -53,8 +60,19 @@ public sealed class AppSettings
 
 public static class SettingsStore
 {
-    public static string Dir => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "NetSanj");
+    /// <summary>
+    /// محل داده‌ها — با متغیر محیطی NETSANJ_DATA_DIR قابل تغییر است (برای تست‌ها).
+    /// </summary>
+    public static string Dir
+    {
+        get
+        {
+            string custom = Environment.GetEnvironmentVariable("NETSANJ_DATA_DIR") ?? "";
+            return custom.Trim().Length > 0
+                ? custom
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "NetSanj");
+        }
+    }
 
     public static string SettingsPath => Path.Combine(Dir, "settings.json");
     public static string HistoryPath => Path.Combine(Dir, "history.csv");
@@ -113,6 +131,12 @@ public sealed class IntlResult
     public int CfMs { get; set; }
     public bool GoogleOk { get; set; }
     public int GoogleMs { get; set; }
+
+    /// <summary>
+    /// همه‌ی نمونه‌های HTTP شکست خوردند ولی اتصال IP برقرار است → خرابی DNS، نه قطعی کامل اینترنت.
+    /// (گزارش ۵.۳ — برای جلوگیری از ریبوت اشتباه)
+    /// </summary>
+    public bool DnsFailure { get; set; }
 }
 
 public sealed class DomesticResult
