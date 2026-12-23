@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace NetSanj;
 
@@ -27,7 +28,8 @@ public sealed class AppSettings
     public int SpeedMb { get; set; } = 1;                  // حجم تست سرعت (مگابایت)
 
     // ── شبکه محلی (مودم / وایفای) ──
-    public bool LocalEnabled { get; set; } = true;         // پایش مودم و لینک محلی
+    public bool LocalEnabled { get; set; } = true;         // کلید اصلی «پایش مودم»
+    public string ModemType { get; set; } = "";            // "" = انتخاب نشده (بدون مودم) | auto | mci-lt643 | mci-ha6400 | huawei | zte | generic
     public string GatewayOverride { get; set; } = "";      // خالی = تشخیص خودکار (مثلاً 192.168.1.1)
     public string ModemProbeUrl { get; set; } = "";        // خالی = ساخت خودکار از IP مودم
     public bool GatewayPingEnabled { get; set; } = true;   // ICMP به مودم (اگر ویندوز اجازه دهد)
@@ -38,6 +40,26 @@ public sealed class AppSettings
     public string ModemSignalPath { get; set; } = "";    // اختیاری: مسیر JSON وضعیت (اگر مودم API دارد)
     public bool SignalHistoryEnabled { get; set; } = true;
     public bool ModemHttpsFirst { get; set; } = true;     // MCI: اول ۴۴۳ (رمز متن ساده می‌رود)
+    public bool AutoRebootEnabled { get; set; } = false;
+    public int AutoRebootOutageMinutes { get; set; } = 5;
+    public int AutoRebootMaxPerWindow { get; set; } = 2;   // حداکثر ریبوت در بازه‌ی ۶ ساعت (۱..۵)
+    public int AutoRebootMinGapHours { get; set; } = 3;    // حداقل فاصله بین دو ریبوت (ساعت، ۱..۲۴)
+    public int AutoRebootDailyMax { get; set; } = 0;       // حداکثر ریبوت در ۲۴ ساعت؛ 0 = بدون سقف روزانه
+    public bool AutoRebootDryRun { get; set; }             // حالت آزمایشی: تصمیم گزارش می‌شود ولی فرمان ارسال نمی‌شود
+
+    /// <summary>
+    /// پایش مودم واقعاً فعال است؟ کلید «پایش مودم» روشن و نوع مودم انتخاب شده باشد.
+    /// (تب «مودم و خانه» هم فقط در همین حالت نمایش داده می‌شود)
+    /// </summary>
+    [JsonIgnore]   // محاسبه‌شدنی است؛ در settings.json نوشته نمی‌شود
+    public bool ModemMonitoringActive => LocalEnabled && !string.IsNullOrWhiteSpace(ModemType);
+
+    // ── تاریخچه‌ی پایدار ریبوت خودکار (گزارش ۵.۲) — محدودیت‌ها نباید با Restart برنامه دور زده شوند ──
+    public List<DateTime> AutoRebootHistory { get; set; } = new();   // فرمان‌های «ارسال‌شده» (موفق/نامشخص)
+    public DateTime? LastAutoRebootAt { get; set; }                  // آخرین تلاش ارسال (هر نتیجه‌ای)
+    public string LastAutoRebootOutcome { get; set; } = "";          // نام RebootOutcome
+    public string LastAutoRebootVerify { get; set; } = "";           // نام RebootVerify
+    public string LastAutoRebootNote { get; set; } = "";
 
     public string[] DomesticSites { get; set; } =
     {
@@ -51,8 +73,19 @@ public sealed class AppSettings
 
 public static class SettingsStore
 {
-    public static string Dir => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "NetSanj");
+    /// <summary>
+    /// محل داده‌ها — با متغیر محیطی NETSANJ_DATA_DIR قابل تغییر است (برای تست‌ها).
+    /// </summary>
+    public static string Dir
+    {
+        get
+        {
+            string custom = Environment.GetEnvironmentVariable("NETSANJ_DATA_DIR") ?? "";
+            return custom.Trim().Length > 0
+                ? custom
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "NetSanj");
+        }
+    }
 
     public static string SettingsPath => Path.Combine(Dir, "settings.json");
     public static string HistoryPath => Path.Combine(Dir, "history.csv");
@@ -63,12 +96,17 @@ public static class SettingsStore
         {
             if (File.Exists(SettingsPath))
             {
-                var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsPath));
+                string json = File.ReadAllText(SettingsPath);
+                var s = JsonSerializer.Deserialize<AppSettings>(json);
                 if (s != null)
                 {
                     if (s.DomesticSites == null || s.DomesticSites.Length == 0)
                         s.DomesticSites = new AppSettings().DomesticSites;
                     if (s.Language != "en") s.Language = "fa";
+                    // مهاجرت: فایل‌های قدیمی کلید «نوع مودم» ندارند — «تشخیص خودکار» فرض می‌شود
+                    // تا کاربران قبلی تب مودم را از دست ندهند. (انتخاب صریح «بدون مودم» می‌ماند)
+                    if (!json.Contains("\"ModemType\"", StringComparison.OrdinalIgnoreCase))
+                        s.ModemType = "auto";
                     return s;
                 }
             }
@@ -104,10 +142,25 @@ public sealed class IntlResult
     public bool Ok { get; set; }
     public double AvgMs { get; set; }
     public double JitterMs { get; set; }
+    public double PacketLossPct { get; set; }
+    public int SampleCount { get; set; }
+    public int LostCount { get; set; }
     public bool CfOk { get; set; }
     public int CfMs { get; set; }
     public bool GoogleOk { get; set; }
     public int GoogleMs { get; set; }
+
+    /// <summary>
+    /// همه‌ی نمونه‌های HTTP شکست خوردند ولی اتصال IP برقرار است → خرابی DNS، نه قطعی کامل اینترنت.
+    /// (گزارش ۵.۳ — برای جلوگیری از ریبوت اشتباه)
+    /// </summary>
+    public bool DnsFailure { get; set; }
+
+    // ── مقصد سوم و غیرمعمول — فایروال ایران نتیجه‌ی سایت‌های معتبر را جعل می‌کند؛
+    //    این مقصد روی شبکه‌ای متفاوت (Mozilla) است و پاسخش از نظر محتوا هم راستی‌آزمایی می‌شود ──
+    public string AltHost { get; set; } = "";
+    public bool AltOk { get; set; }
+    public int AltMs { get; set; }
 }
 
 public sealed class DomesticResult

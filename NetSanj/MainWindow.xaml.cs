@@ -59,6 +59,9 @@ public partial class MainWindow : Window
         HistoryList.ItemsSource = _history;
         LoadSettingsIntoUi();
         ApplyLang();
+        // رویدادهای کلید پایش مودم پس از مقداردهی اولیه وصل می‌شوند تا میانه‌ی ساخت پنجره اجرا نشوند
+        LocalCheck.Checked += LocalToggle_Changed;
+        LocalCheck.Unchecked += LocalToggle_Changed;
         LoadHistory();
         InitTray();
 
@@ -137,6 +140,7 @@ public partial class MainWindow : Window
         LblLoss.Text = Lang.PacketLoss;
         LblCf.Text = Lang.CloudflareIntl;
         LblGoogle.Text = Lang.GoogleIntl;
+        LblAlt.Text = Lang.FirefoxIntl;
         LblSpeedTest.Text = Lang.SpeedTest;
         SpeedSizeLight.Content = Lang.SpeedLight;
         SpeedSizeStd.Content = Lang.SpeedStandard;
@@ -149,6 +153,7 @@ public partial class MainWindow : Window
         {
             CfMs.Text = "—";
             GoogleMs.Text = "—";
+            AltMs.Text = "—";
         }
 
         // داخلی
@@ -212,10 +217,14 @@ public partial class MainWindow : Window
             fits[0].Content = Lang.Sec5; fits[1].Content = Lang.Sec10; fits[2].Content = Lang.Sec15;
         }
 
-        // تنظیمات
+        // تنظیمات — پایش مودم (کلید اصلی + نوع مودم + زیرمجموعه‌ها)
         LblStartupSection.Text = Lang.StartWithWin;
-        LblLocalSection.Text = Lang.LocalSettingsTitle;
-        LocalCheck.Content = Lang.LocalEnabledLbl;
+        LblLocalSection.Text = Lang.ModemMonitorSection;
+        LocalCheck.Content = Lang.ModemMonitorEnableLbl;
+        LblModemType.Text = Lang.ModemTypeLbl;
+        ModemTypeHint.Text = Lang.ModemTypeHint;
+        PopulateModemTypes();
+        UpdateModemUiState();
         LblGatewayOverride.Text = Lang.GatewayOverrideLbl;
         LblModemPort.Text = Lang.GatewayHttpPortLbl;
         GatewayHint.Text = Lang.GatewayOverrideHint;
@@ -230,6 +239,16 @@ public partial class MainWindow : Window
         LblDataSection.Text = Lang.AboutData;
         DataNote.Text = Lang.DataNote;
         LblDataPath.Text = Lang.DataPathLbl;
+        LblAutoRebootSection.Text = Lang.AutoRebootSection;
+        AutoRebootCheck.Content = Lang.AutoRebootEnableLbl;
+        LblAutoRebootMinutes.Text = Lang.AutoRebootMinutesLbl;
+        LblAutoRebootMax.Text = Lang.AutoRebootMaxLbl;
+        LblAutoRebootGap.Text = Lang.AutoRebootGapLbl;
+        LblAutoRebootDaily.Text = Lang.AutoRebootDailyLbl;
+        AutoRebootDryRunCheck.Content = Lang.AutoRebootDryRunLbl;
+        AutoRebootNote.Text = Lang.AutoRebootNote;
+        LblAutoRebootStatusTitle.Text = Lang.AutoRebootStatusTitle;
+        UpdateAutoRebootStatus();
         FooterVersion.Text = "NetSanj " + Lang.AppVersion;
 
         UpdateTrayMenu();
@@ -282,6 +301,12 @@ public partial class MainWindow : Window
         ModemUserBox.Text = _settings.ModemLoginUser;
         ModemPassBox.Text = _settings.ModemLoginPass;
         SignalPathBox.Text = _settings.ModemSignalPath;
+        AutoRebootCheck.IsChecked = _settings.AutoRebootEnabled;
+        AutoRebootMinutesBox.Text = _settings.AutoRebootOutageMinutes.ToString();
+        AutoRebootMaxBox.Text = _settings.AutoRebootMaxPerWindow.ToString();
+        AutoRebootGapBox.Text = _settings.AutoRebootMinGapHours.ToString();
+        AutoRebootDailyBox.Text = _settings.AutoRebootDailyMax.ToString();
+        AutoRebootDryRunCheck.IsChecked = _settings.AutoRebootDryRun;
 
         SoundCheck.IsChecked = _settings.SoundEnabled;
         NotifyCheck.IsChecked = _settings.NotifyEnabled;
@@ -328,6 +353,18 @@ public partial class MainWindow : Window
         _settings.ModemLoginUser = ModemUserBox.Text.Trim();
         _settings.ModemLoginPass = ModemPassBox.Text;
         _settings.ModemSignalPath = SignalPathBox.Text.Trim();
+        _settings.AutoRebootEnabled = AutoRebootCheck.IsChecked == true;
+        _settings.AutoRebootOutageMinutes = int.TryParse(AutoRebootMinutesBox.Text.Trim(), out int rebootMinutes) ? Math.Clamp(rebootMinutes, 1, 60) : 5;
+        AutoRebootMinutesBox.Text = _settings.AutoRebootOutageMinutes.ToString();
+        _settings.AutoRebootMaxPerWindow = int.TryParse(AutoRebootMaxBox.Text.Trim(), out int rebootMax) ? Math.Clamp(rebootMax, 1, 5) : 2;
+        AutoRebootMaxBox.Text = _settings.AutoRebootMaxPerWindow.ToString();
+        _settings.AutoRebootMinGapHours = int.TryParse(AutoRebootGapBox.Text.Trim(), out int rebootGap) ? Math.Clamp(rebootGap, 1, 24) : 3;
+        AutoRebootGapBox.Text = _settings.AutoRebootMinGapHours.ToString();
+        _settings.AutoRebootDailyMax = int.TryParse(AutoRebootDailyBox.Text.Trim(), out int rebootDaily) ? Math.Clamp(rebootDaily, 0, 10) : 0;
+        AutoRebootDailyBox.Text = _settings.AutoRebootDailyMax.ToString();
+        _settings.AutoRebootDryRun = AutoRebootDryRunCheck.IsChecked == true;
+
+        _settings.ModemType = SelectedModemTypeTag();
 
         _settings.SoundEnabled = SoundCheck.IsChecked == true;
         _settings.NotifyEnabled = NotifyCheck.IsChecked == true;
@@ -344,6 +381,7 @@ public partial class MainWindow : Window
 
         SettingsStore.Save(_settings);
         ApplyStartup(_settings.StartWithWindows);
+        UpdateAutoRebootStatus();
     }
 
     private void BtnSaveSettings_Click(object sender, RoutedEventArgs e)
@@ -529,9 +567,105 @@ public partial class MainWindow : Window
         catch { }
     }
 
+    /// <summary>
+    /// وضعیت ریبوت خودکار: آخرین تلاش، نتیجه، تأیید، تعداد در بازه، علت جلوگیری و زودترین ریبوت بعدی (گزارش ۶.۳)
+    /// </summary>
+    private void UpdateAutoRebootStatus()
+    {
+        var st = _monitor.RebootStatus;
+        if (st.LastTryAt == null)
+        {
+            AutoRebootStatus.Text = Lang.AutoRebootNever;
+            return;
+        }
+
+        var parts = new List<string>
+        {
+            Lang.AutoRebootLastTry(st.LastTryAt.Value) + " — " + Lang.RebootOutcomeText(st.LastOutcome ?? RebootOutcome.NotSent)
+        };
+        string verify = Lang.RebootVerifyText(st.Verify);
+        if (verify.Length > 0) parts.Add(verify);
+        parts.Add(Lang.AutoRebootAttempts(st.AttemptsInWindow));
+        if (_settings.AutoRebootDryRun) parts.Add(Lang.AutoRebootDryRunActive);
+        if (st.OutageMinutes >= 0)
+            parts.Add(Lang.AutoRebootOutage(st.OutageMinutes, st.ThresholdMinutes));
+
+        string block = Lang.RebootBlockText(st.LastBlock);
+        if (block.Length > 0 &&
+            st.LastBlock is RebootBlockReason.PendingVerification or RebootBlockReason.DnsOnlyFailure
+                or RebootBlockReason.RateLimited or RebootBlockReason.CooldownActive
+                or RebootBlockReason.DailyLimitReached or RebootBlockReason.DryRun
+                or RebootBlockReason.BelowThreshold or RebootBlockReason.MissingCredentials
+                or RebootBlockReason.ModemNotReady or RebootBlockReason.GatewayDown)
+            parts.Add(block);
+
+        if (st.NextAllowedAt is DateTime next)
+        {
+            var span = next - DateTime.Now;
+            if (span < TimeSpan.Zero) span = TimeSpan.Zero;
+            if (st.Pending || st.LastBlock is RebootBlockReason.CooldownActive or RebootBlockReason.RateLimited or RebootBlockReason.PendingVerification)
+                parts.Add(Lang.AutoRebootNext(span));
+        }
+
+        AutoRebootStatus.Text = string.Join(Environment.NewLine, parts);
+    }
+
+    // ═══════════════════ پایش مودم — کلید اصلی و زیرمجموعه‌ها ═══════════════════
+
+    /// <summary>گزینه‌های نوع مودم — برچسب‌ها دوزبانه‌اند و با تغییر زبان دوباره ساخته می‌شوند</summary>
+    private void PopulateModemTypes()
+    {
+        string current = _settings.ModemType ?? "";
+        ModemTypeBox.Items.Clear();
+        void Add(string tag, string label) =>
+            ModemTypeBox.Items.Add(new ComboBoxItem { Content = label, Tag = tag });
+        Add("", Lang.ModemTypeNone);
+        Add("auto", Lang.ModemTypeAuto);
+        Add("mci-lt643", Lang.ModemTypeLt643);
+        Add("mci-ha6400", Lang.ModemTypeHa6400);
+        Add("huawei", Lang.ModemTypeHuawei);
+        Add("zte", Lang.ModemTypeZte);
+        Add("generic", Lang.ModemTypeGeneric);
+        ModemTypeBox.SelectedIndex = 1; // auto — پیش‌فرضِ ایمن برای مقادیر ناشناخته
+        foreach (ComboBoxItem it in ModemTypeBox.Items)
+            if ((it.Tag?.ToString() ?? "") == current) { ModemTypeBox.SelectedItem = it; break; }
+    }
+
+    private string SelectedModemTypeTag() =>
+        ModemTypeBox.SelectedItem is ComboBoxItem it ? it.Tag?.ToString() ?? "" : "";
+
+    /// <summary>تب «مودم و خانه» فقط وقتی دیده می‌شود که پایش مودم فعال و نوع مودم انتخاب شده باشد؛ سایر تنظیمات زیرمجموعه‌ی آن‌اند</summary>
+    private void UpdateModemUiState()
+    {
+        bool monitoring = LocalCheck.IsChecked == true;
+        bool typeSelected = SelectedModemTypeTag().Length > 0;
+        ModemSettingsPanel.IsEnabled = monitoring;                 // زیرمجموعه‌ها با خاموشی پایش، غیرفعال می‌شوند
+        bool showTab = monitoring && typeSelected;                 // تب فقط با فعال بودن + انتخاب نوع
+        TabLocalItem.Visibility = showTab ? Visibility.Visible : Visibility.Collapsed;
+        if (!showTab && TabLocalItem.IsSelected) Tabs.SelectedIndex = 0;   // تب پنهان نباید انتخاب‌شده بماند
+    }
+
+    private void LocalToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_settings == null) return;
+        _settings.LocalEnabled = LocalCheck.IsChecked == true;
+        UpdateModemUiState();
+    }
+
+    private void ModemType_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_settings == null) return;
+        if (ModemTypeBox.SelectedItem is ComboBoxItem it)
+        {
+            _settings.ModemType = it.Tag?.ToString() ?? "";
+            UpdateModemUiState();
+        }
+    }
+
     private void Render(Snapshot s)
     {
         _last = s;
+        UpdateAutoRebootStatus();
 
         var color = s.Level switch
         {
@@ -577,11 +711,13 @@ public partial class MainWindow : Window
         // بین‌الملل
         IntlAvg.Text = s.Intl.Ok ? ((int)s.Intl.AvgMs).ToString() : "—";
         IntlJitter.Text = s.Intl.Ok ? ((int)s.Intl.JitterMs).ToString() : "—";
-        IntlLoss.Text = (((s.Intl.CfOk ? 0 : 1) + (s.Intl.GoogleOk ? 0 : 1)) * 50).ToString();
+        IntlLoss.Text = s.Intl.PacketLossPct.ToString("0.#");
         CfDot.Fill = DotBrush(s.Intl.CfOk);
         GoogleDot.Fill = DotBrush(s.Intl.GoogleOk);
+        AltDot.Fill = DotBrush(s.Intl.AltOk);
         CfMs.Text = s.Intl.CfOk ? $"{s.Intl.CfMs} ms" : Lang.NoAnswer;
         GoogleMs.Text = s.Intl.GoogleOk ? $"{s.Intl.GoogleMs} ms" : Lang.NoAnswer;
+        AltMs.Text = s.Intl.AltOk ? $"{s.Intl.AltMs} ms" : Lang.NoAnswer;
 
         // داخلی
         int domOk = s.Domestic.Sites.Count(x => x.Ok);

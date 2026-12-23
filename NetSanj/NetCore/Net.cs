@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
@@ -42,6 +43,7 @@ public static class Net
 
     private static readonly Dictionary<string, Conn> Pool = new();
     private static readonly object Gate = new();
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> CreationLocks = new();
 
     public static void ResetPool()
     {
@@ -58,52 +60,59 @@ public static class Net
     private static async Task<Conn?> GetConnAsync(string host, int port, bool tls, CancellationToken ct)
     {
         string key = ConnKey(tls, host, port);
-        Conn? c = null;
-        lock (Gate) Pool.TryGetValue(key, out c);
-
-        if (c != null && c.Bad == "")
-        {
-            bool alive;
-            try { alive = !(c.Tcp.Client.Poll(0, SelectMode.SelectRead) && c.Tcp.Client.Available == 0); }
-            catch { alive = false; }
-            if (alive) return c;
-            Retire(key, c);
-        }
-        else if (c != null && c.Bad != "")
-        {
-            Retire(key, c);
-            Interlocked.Increment(ref _badCount);
-        }
-
-        var tcp = new TcpClient { NoDelay = true };
-        var conn = new Conn { Tcp = tcp };
+        // فقط یک سازنده برای هر مقصد؛ درخواست‌های هم‌زمان همان اتصال ثبت‌شده را می‌گیرند.
+        var creationLock = CreationLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
+        await creationLock.WaitAsync(ct);
         try
         {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeoutMs);
-            await tcp.ConnectAsync(host, port, cts.Token);
-            try { tcp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); } catch { }
+            Conn? current = null;
+            lock (Gate) Pool.TryGetValue(key, out current);
 
-            Stream stream = tcp.GetStream();
-            if (tls)
+            if (current != null && current.Bad.Length == 0)
             {
-                var ssl = new SslStream(stream, false);
-                using var cts2 = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                cts2.CancelAfter(TimeoutMs);
-                await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = host }, cts2.Token);
-                stream = ssl;
+                bool alive;
+                try { alive = !(current.Tcp.Client.Poll(0, SelectMode.SelectRead) && current.Tcp.Client.Available == 0); }
+                catch { alive = false; }
+                if (alive) return current;
+                Retire(key, current);
             }
-            conn.Stream = stream;
+            else if (current != null)
+            {
+                Retire(key, current);
+                Interlocked.Increment(ref _badCount);
+            }
 
-            // اتصال همیشه در استخر ثبت می‌شود تا نگه‌دارنده (Lock) مشترک باشد و دو بررسی هم‌زمان
-            // روی یک اتصال ننویسند (در استخر نبودنِ موقتِ یک اتصالِ در حال استفاده = خرابی داده)
-            lock (Gate) Pool[key] = conn;
-            return conn;
+            var tcp = new TcpClient { NoDelay = true };
+            var conn = new Conn { Tcp = tcp };
+            try
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(TimeoutMs);
+                await tcp.ConnectAsync(host, port, cts.Token);
+                try { tcp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); } catch { }
+
+                Stream stream = tcp.GetStream();
+                if (tls)
+                {
+                    var ssl = new SslStream(stream, false);
+                    using var cts2 = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    cts2.CancelAfter(TimeoutMs);
+                    await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = host }, cts2.Token);
+                    stream = ssl;
+                }
+                conn.Stream = stream;
+                lock (Gate) Pool[key] = conn;
+                return conn;
+            }
+            catch
+            {
+                conn.Dispose();
+                return null;
+            }
         }
-        catch
+        finally
         {
-            conn.Dispose();
-            return null;
+            creationLock.Release();
         }
     }
 
@@ -143,7 +152,7 @@ public static class Net
 
             if (!await conn.Lock.WaitAsync(TimeoutMs, ct))
             {
-                Retire(key, conn);
+                // درخواست منتظر مالک اتصال نیست؛ نباید اتصالِ در حال استفاده را بازنشسته کند.
                 return (false, -1, "اتصال مشغول");
             }
 
@@ -260,6 +269,121 @@ public static class Net
 
     private static bool IsChunked(string head) =>
         head.Contains("Transfer-Encoding: chunked", StringComparison.OrdinalIgnoreCase);
+
+    // ───────────── بررسی اتصال IP بدون DNS (تفکیک خرابی DNS از قطعی کامل) ─────────────
+
+    /// <summary>
+    /// آیا دست‌کم یک مسیر IP مستقیم باز است؟ (TCP خام، بدون DNS و بدون پروکسی)
+    /// وقتی همه‌ی نمونه‌های HTTP شکست می‌خورند، این تست می‌گوید مشکل از DNS است یا اینترنت واقعاً قطع است.
+    /// </summary>
+    public static async Task<bool> IpReachableAsync(CancellationToken ct)
+    {
+        var targets = new (string ip, int port)[] { ("1.1.1.1", 443), ("8.8.8.8", 53), ("9.9.9.9", 443) };
+        var tasks = targets.Select(t => TcpProbeAsync(t.ip, t.port, 2500, ct)).ToArray();
+        var results = await Task.WhenAll(tasks);
+        return results.Any(ok => ok);
+    }
+
+    /// <summary>فقط باز شدن اتصال TCP؛ برای تشخیص «مسیر IP باز است»</summary>
+    public static async Task<bool> TcpProbeAsync(string ip, int port, int timeoutMs, CancellationToken ct)
+    {
+        try
+        {
+            using var tcp = new TcpClient { NoDelay = true };
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(Math.Max(500, timeoutMs));
+            await tcp.ConnectAsync(ip, port, cts.Token);
+            return tcp.Connected;
+        }
+        catch { return false; }
+    }
+
+    // ───────────── تست HTTP با راستی‌آزمایی پاسخ (مقاوم در برابر جعل فایروال) ─────────────
+
+    /// <summary>
+    /// درخواست GET که فقط با کد وضعیت و محتوای مورد انتظار «موفق» حساب می‌شود.
+    /// فایروال ممکن است به‌جای پاسخ واقعی سایت‌های معتبر، پاسخ جعلی (مثلاً 200 به‌جای 204) بدهد؛
+    /// این متد چنین پاسخی را ناموفق می‌داند تا قطعی واقعی پنهان نماند.
+    /// </summary>
+    public static async Task<(bool ok, double ms, string err)> HttpProbeAsync(
+        string host, int port, bool tls, string path, int expectCode, string expectBodyContains, CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            using var tcp = new TcpClient { NoDelay = true };
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(Math.Max(800, TimeoutMs));
+            await tcp.ConnectAsync(host, port, cts.Token);
+            Stream s = tcp.GetStream();
+            if (tls)
+            {
+                var ssl = new SslStream(s, false);
+                await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = host }, cts.Token);
+                s = ssl;
+            }
+
+            string req = $"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: NetSanj/1.7\r\nAccept: */*\r\nConnection: close\r\n\r\n";
+            var data = Encoding.ASCII.GetBytes(req);
+            await s.WriteAsync(data, cts.Token);
+            await s.FlushAsync(cts.Token);
+
+            // ۱) خواندن تا انتهای هدر (حداکثر ۱۶ کیلوبایت)
+            var buf = new byte[16384];
+            int total = 0;
+            int headerEnd = -1;
+            while (headerEnd < 0 && total < buf.Length)
+            {
+                int n = await s.ReadAsync(buf.AsMemory(total), cts.Token);
+                if (n <= 0) break;
+                total += n;
+                headerEnd = HeaderEndIndex(buf, total);
+            }
+            if (headerEnd < 0) return (false, -1, "پاسخ نامعتبر");
+            sw.Stop();
+
+            string head = Encoding.ASCII.GetString(buf, 0, headerEnd);
+            var statusParts = head.Split("\r\n")[0].Split(' ');
+            int code = statusParts.Length >= 2 && int.TryParse(statusParts[1], out int c) ? c : -1;
+            if (expectCode > 0 && code != expectCode)
+                return (false, -1, "HTTP " + code + " (انتظار " + expectCode + ")");
+
+            // ۲) بدنه: یا بر اساس Content-Length یا تا بسته شدن اتصال (Connection: close)
+            int contentLen = ContentLength(head);
+            int bodyStart = headerEnd + 4;
+            if (contentLen >= 0)
+            {
+                int need = Math.Min(contentLen, buf.Length - bodyStart);
+                while (total - bodyStart < need)
+                {
+                    int n = await s.ReadAsync(buf.AsMemory(total), cts.Token);
+                    if (n <= 0) break;
+                    total += n;
+                }
+            }
+            else
+            {
+                while (total < buf.Length)
+                {
+                    int n = await s.ReadAsync(buf.AsMemory(total), cts.Token);
+                    if (n <= 0) break;
+                    total += n;
+                }
+            }
+
+            if (expectBodyContains.Length > 0)
+            {
+                string body = Encoding.UTF8.GetString(buf, bodyStart, Math.Max(0, total - bodyStart));
+                if (!body.Contains(expectBodyContains, StringComparison.OrdinalIgnoreCase))
+                    return (false, -1, "محتوای پاسخ مورد انتظار نبود (احتمال پاسخ جعلی فایروال)");
+            }
+            return (true, sw.Elapsed.TotalMilliseconds, "");
+        }
+        catch (OperationCanceledException) { return (false, -1, "تایم‌اوت"); }
+        catch (AuthenticationException) { return (false, -1, "خطای TLS"); }
+        catch (SocketException se) { return (false, -1, "خطای شبکه (" + se.SocketErrorCode + ")"); }
+        catch (Exception ex) { return (false, -1, ex.GetType().Name); }
+    }
 
     // ───────────── مدل بدون اتصال (برای مقاصد گوناگون) ─────────────
 

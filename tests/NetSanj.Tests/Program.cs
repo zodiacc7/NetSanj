@@ -68,6 +68,8 @@ internal static class Program
         await Test("Proxy: پروکسیِ نیازمند احراز هویت، درخواست بی‌اعتبار را رد می‌کند", HttpAuthRequired);
         await Test("Monitor: debounce قطعی (۲ نمونه) و بهبودی فوری", DebounceLogic);
         await Test("Monitor: قطعی گذرای یک‌نمونه‌ای آلارم نمی‌سازد", DebounceTransient);
+        await Test("Monitor: دو شکست متوالی VPN هشدار می‌سازد", ProxyDebounce);
+        await Test("Intl: جیتر از نمونه‌های متوالی هر مقصد و Loss از کل نمونه‌ها", IntlMetrics);
         await Test("Geo: تجزیه JSON هر سه منبع", GeoParsing);
         await Test("Local: هر پنج سناریوی «خانه یا بیرون»", FaultClassification);
         await Test("Local: تشخیص سیگنال وای‌فای ضعیف به‌عنوان علت", WeakWifiDetection);
@@ -91,6 +93,32 @@ internal static class Program
         await Test("HA6400: state=2 → logoutAllusers و ادامه", Ha6400StateTwoLogout);
         await Test("HA6400: رمز غلط → state=4 با پیام روشن (قفل هرگز بی‌صدا نیست)", Ha6400WrongPassword);
         await Test("HA6400: کاوش با رمز → endpointهای سیگنال ★", Ha6400ProbeWithCreds);
+        await Test("Reboot: فرمان Command=Reset با پاسخ موفق → Succeeded", RebootSendOk);
+        await Test("Reboot: قطع ارتباط پس از ارسال → Indeterminate (نه ناموفق قطعی)", RebootSendDrop);
+        await Test("Reboot: پاسخ HTTP ناموفق → Rejected", RebootSendError);
+        await Test("Reboot: صفحه‌ی ورود به‌جای پاسخ → نشست منقضی، Rejected", RebootSendLoginPage);
+        await Test("Reboot: هرگز RestoreDefault فرستاده نمی‌شود", RebootNeverFactoryReset);
+        await Test("Reboot: ورود ناموفق → NotSent و شمرده نمی‌شود", RebootLoginFailureNotSent);
+        await Test("Policy: نتیجه‌ی نامشخص ارسال مجدد را مسدود می‌کند (بحرانی)", PolicyIndeterminateBlocksResend);
+        await Test("Policy: قطع و بازگشت Gateway ریبوت را تأیید می‌کند", PolicyGatewayDropConfirms);
+        await Test("Policy: کاهش Uptime مودم ریبوت را تأیید می‌کند", PolicyUptimeDropConfirms);
+        await Test("Policy: بازگشت اینترنت در Pending → Recovered", PolicyRecoveryResolves);
+        await Test("Policy: انقضای پنجره‌ی تأیید → Unknown و باز هم ارسال نمی‌شود", PolicyPendingExpiry);
+        await Test("Policy: سقف ۲ ریبوت در ۶ ساعت و فاصله‌ی ۳ ساعته", PolicyRateLimits);
+        await Test("Policy: تاریخچه و Pending از Restart برنامه حفظ می‌شوند", PolicyPersistAcrossRestart);
+        await Test("Policy: خرابی DNS ریبوت نمی‌کند", PolicyDnsFailureBlocks);
+        await Test("Policy: قطعی کوتاه‌تر از آستانه → BelowThreshold و با بازگشت صفر می‌شود", PolicyThreshold);
+        await Test("Policy: Gateway در دسترس نیست → ریبوت نمی‌شود", PolicyGatewayDownBlocks);
+        await Test("Policy: مودم آماده/اطلاعات ورود نیست → ریبوت نمی‌شود", PolicyModemNotReadyBlocks);
+        await Test("Policy: وقتی همه شرایط هست Allow می‌دهد", PolicyAllowWhenAllConditions);
+        await Test("Uptime: پارس متن Uptime مودم", UptimeParsing);
+        await Test("Pool: بیست درخواست هم‌زمان روی یک مقصد — همه موفق", PoolConcurrentRequests);
+        await Test("ModemUI: پایش مودم فقط با فعال‌سازی + انتخاب نوع فعال می‌شود", ModemMonitoringActiveMatrix);
+        await Test("Settings: فایل قدیمی بدون کلید ModemType → مهاجرت به auto", LegacySettingsMigration);
+        await Test("Policy: سقف‌ها و فاصله‌ی سفارشی کاربر (Limits) اعمال می‌شوند", PolicyCustomLimits);
+        await Test("Policy: سقف روزانه‌ی ریبوت (MaxPerDay) و ۰ = بدون سقف", PolicyDailyCap);
+        await Test("Policy: حالت آزمایشی (Dry Run) هرگز Allow نمی‌شود", PolicyDryRun);
+        await Test("Intl: راستی‌آزمایی سخت‌گیرانه — پاسخ جعلی فایروال رد می‌شود", HttpProbeStrictVerification);
 
         Console.WriteLine("──────────────────────────────────────────────");
         TestKit.WriteReport(_report);
@@ -135,6 +163,48 @@ internal static class Program
     {
         // در فایل‌های تستی .NET 8 با <ImplicitUsings> نماد Assert داخلیِ xUnit وجود ندارد؛ کلاس خودمان کافی است
         if (!cond) throw new AssertFailed(msg);
+    }
+
+    private static Task IntlMetrics()
+    {
+        double?[] samples = { 10, 12, 15, null, 30 };
+        Assert(Math.Abs(NetMonitor.CalculateJitter(samples) - 2.5) < 0.001,
+            "jitter must be mean absolute delta of adjacent successful samples; got " + NetMonitor.CalculateJitter(samples));
+        Assert(Math.Abs(NetMonitor.CalculatePacketLossPct(5, 4) - 20) < 0.001,
+            "packet loss must be 1/5 = 20%");
+        Assert(NetMonitor.CalculatePacketLossPct(0, 0) == 0, "empty sample set must not divide by zero");
+        return Task.CompletedTask;
+    }
+
+    private static Task ProxyDebounce()
+    {
+        var monitor = new NetMonitor(new AppSettings());
+        var previous = new Snapshot
+        {
+            Level = 1, Vpn = VpnStatus.Active,
+            Proxy = new ProxyCheck { Enabled = true }
+        };
+        Snapshot Failed() => new()
+        {
+            Level = 1, Vpn = VpnStatus.NotWorking, VpnCase = VpnCase.ProxyUnreachable,
+            Proxy = new ProxyCheck { Enabled = true }
+        };
+        var first = Failed();
+        Assert(monitor.ProxyTransition(first, previous) == null, "one failed sample must not alert");
+        var second = Failed();
+        var down = monitor.ProxyTransition(second, first);
+        Assert(down?.Kind == TransitionKind.VpnDown, "second consecutive failure must alert");
+        var third = Failed();
+        Assert(monitor.ProxyTransition(third, second) == null, "same continuing outage must not duplicate alert");
+
+        var recovered = new Snapshot
+        {
+            Level = 1, Vpn = VpnStatus.Active, VpnCase = VpnCase.ProxyExitChanged,
+            Proxy = new ProxyCheck { Enabled = true }
+        };
+        Assert(monitor.ProxyTransition(recovered, third)?.Kind == TransitionKind.VpnUp,
+            "recovery must be reported immediately");
+        return Task.CompletedTask;
     }
 
     // ───────────── Evaluate ─────────────
@@ -317,12 +387,16 @@ internal static class Program
                             "json" => JsonResponse(),
                             "lte" => LtePageResponse(),
                             "401" => Encoding.ASCII.GetBytes("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                            // پاسخ درست مقصد سوم (Firefox): ‏200 با بدنه‌ی «success» — برای تست راستی‌آزمایی سخت‌گیرانه
+                            "success-text" => Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nsuccess\n"),
+                            // پاسخ جعلی فایروال: ‏200 با بدنه‌ی اشتباه به‌جای محتوای مورد انتظار
+                            "forged" => Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nFORGED!"),
                             _ => Encoding.ASCII.GetBytes("HTTP/1.1 204 No Content\r\nConnection: keep-alive\r\n\r\n"),
                         };
                         await s.WriteAsync(resp, _cts.Token);
                         await s.FlushAsync(_cts.Token);
 
-                        if (_mode is "close" or "body" or "json" or "401" or "lte") return;   // هر اتصال یک پاسخ، سپس بسته می‌شود
+                        if (_mode is "close" or "body" or "json" or "401" or "lte" or "success-text" or "forged") return;   // هر اتصال یک پاسخ، سپس بسته می‌شود
                     }
                 }
                 catch { /* لغو یا بستن اتصال */ }
@@ -1207,12 +1281,530 @@ internal static class Program
     ///   • جریان لاگین: getLoginStok → setUserCheck → (state=2؟ logoutAllusers) → setLOGINvalue (+Set-Cookie session_id)
     ///   • net_statistics ندارد (در HAR هم نبود) → باید بی‌خیالش شود و بقیه را بخواند.
     /// </summary>
+    // ───────────── ریبوت خودکار: فرمان به مودم شبیه‌سازی‌شده ─────────────
+
+    private enum SimRebootMode { Ok, Error500, Login, Drop }
+
+    private static async Task RebootSendOk()
+    {
+        await using var sim = new MciSimServer { HasSessionStok = true };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.Succeeded, "2xx response must be Succeeded; got " + outcome + " (" + note + ")");
+            Assert(sim.RebootCommands == 1, "exactly one reboot command expected; got " + sim.RebootCommands);
+            lock (sim.Log)
+                Assert(sim.Log.Any(l => l.Contains("systemreboot.cgi") && l.Contains("Command=Reset")),
+                    "reboot body must be Command=Reset");
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task RebootSendDrop()
+    {
+        await using var sim = new MciSimServer { HasSessionStok = true, RebootMode = SimRebootMode.Drop };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.Indeterminate,
+                "connection drop after send must be Indeterminate (modem may have rebooted); got " + outcome + " (" + note + ")");
+            Assert(sim.RebootCommands == 1, "command must have reached the modem; got " + sim.RebootCommands);
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task RebootSendError()
+    {
+        await using var sim = new MciSimServer { HasSessionStok = true, RebootMode = SimRebootMode.Error500 };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.Rejected, "HTTP error response must be Rejected; got " + outcome + " (" + note + ")");
+            Assert(sim.RebootCommands == 1, "command must have reached the modem; got " + sim.RebootCommands);
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task RebootSendLoginPage()
+    {
+        await using var sim = new MciSimServer { HasSessionStok = true, RebootMode = SimRebootMode.Login };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.Rejected,
+                "login page instead of an answer = expired session, not success; got " + outcome + " (" + note + ")");
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task RebootNeverFactoryReset()
+    {
+        await using var sim = new MciSimServer { HasSessionStok = true };
+        LocalNet.ResetMci();
+        try
+        {
+            await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            lock (sim.Log)
+            {
+                var rebootLines = sim.Log.Where(l => l.Contains("systemreboot.cgi")).ToList();
+                Assert(rebootLines.Count == 1, "one reboot line expected; got " + rebootLines.Count);
+                Assert(rebootLines.All(l => l.Contains("Command=Reset")), "reboot body must be Command=Reset");
+                Assert(sim.Log.All(l => !l.Contains("RestoreDefault")), "factory reset must NEVER be sent");
+            }
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task RebootLoginFailureNotSent()
+    {
+        await using var sim = new MciSimServer { HasSessionStok = true, WrongPassword = true };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.NotSent,
+                "login failure means the reboot command was never sent; got " + outcome + " (" + note + ")");
+            Assert(sim.RebootCommands == 0, "no reboot command must reach the modem; got " + sim.RebootCommands);
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    // ───────────── ریبوت خودکار: منطق تصمیم و تأیید (AutoRebootController) ─────────────
+
+    private static readonly DateTime T0 = new(2026, 6, 1, 12, 0, 0);
+
+    private static RebootFacts GoodFacts(int threshold = 5) => new()
+    {
+        Enabled = true, LocalOn = true, GatewayAlive = true, ModemReady = true, CredsPresent = true,
+        GatewayIp = "192.168.0.1", ThresholdMinutes = threshold
+    };
+
+    private static Task PolicyIndeterminateBlocksResend()
+    {
+        var c = new AutoRebootController();
+        c.ObserveExternal(true, false, T0);
+        var r0 = c.Evaluate(GoodFacts(), T0.AddMinutes(6));
+        Assert(r0 == RebootBlockReason.Allow, "conditions met → Allow; got " + r0);
+        c.RecordAttempt(RebootOutcome.Indeterminate, "قطع ارتباط پس از ارسال", T0.AddMinutes(6));
+        Assert(c.Verify == RebootVerify.Pending, "indeterminate send must enter Pending; got " + c.Verify);
+
+        c.ObserveExternal(true, false, T0.AddMinutes(10));
+        var r1 = c.Evaluate(GoodFacts(), T0.AddMinutes(10));
+        Assert(r1 == RebootBlockReason.PendingVerification, "resend must be blocked while the previous result is unknown; got " + r1);
+        var r2 = c.Evaluate(GoodFacts(), T0.AddMinutes(20));
+        Assert(r2 == RebootBlockReason.PendingVerification, "still blocked inside the verification window; got " + r2);
+
+        // بعد از انقضای پنجره هم فرمان تازه تا سه ساعت آزاد نیست
+        var r3 = c.Evaluate(GoodFacts(), T0.AddMinutes(25));
+        Assert(r3 == RebootBlockReason.CooldownActive, "after the window the 3-hour gap must still block; got " + r3);
+        Assert(c.Verify == RebootVerify.Unknown, "expired window must end as Unknown; got " + c.Verify);
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicyGatewayDropConfirms()
+    {
+        var c = new AutoRebootController();
+        c.ObserveExternal(true, false, T0);
+        c.RecordAttempt(RebootOutcome.Succeeded, "ok", T0.AddMinutes(5));
+        c.ObserveGateway(true, T0.AddMinutes(5));
+        c.ObserveGateway(false, T0.AddMinutes(6));   // مودم در حال ریبوت
+        c.ObserveGateway(true, T0.AddMinutes(7));    // برگشت
+        Assert(c.Verify == RebootVerify.Confirmed, "gateway drop+return must confirm the reboot; got " + c.Verify);
+        c.ObserveExternal(true, false, T0.AddMinutes(8));
+        var r = c.Evaluate(GoodFacts(), T0.AddMinutes(8));
+        Assert(r != RebootBlockReason.PendingVerification, "confirmed reboot must clear the pending block; got " + r);
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicyUptimeDropConfirms()
+    {
+        var c = new AutoRebootController();
+        c.ObserveUptime(5 * 3600 + 35 * 60 + 44, T0);
+        c.ObserveExternal(true, false, T0);
+        c.RecordAttempt(RebootOutcome.Indeterminate, "", T0.AddMinutes(5));
+        c.ObserveUptime(25, T0.AddMinutes(7));   // Uptime مودم بعد از ریبوت
+        Assert(c.Verify == RebootVerify.Confirmed, "uptime decrease must confirm the reboot; got " + c.Verify);
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicyRecoveryResolves()
+    {
+        var c = new AutoRebootController();
+        c.ObserveExternal(true, false, T0);
+        c.RecordAttempt(RebootOutcome.Succeeded, "", T0.AddMinutes(5));
+        c.ObserveInternet(true, T0.AddMinutes(8));
+        Assert(c.Verify == RebootVerify.Recovered, "internet recovery must resolve pending as Recovered; got " + c.Verify);
+        c.ObserveExternal(false, null, T0.AddMinutes(8));
+        var r = c.Evaluate(GoodFacts(), T0.AddMinutes(8));
+        Assert(r == RebootBlockReason.ExternalUp, "recovered internet → no reboot; got " + r);
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicyPendingExpiry()
+    {
+        var c = new AutoRebootController();
+        c.ObserveExternal(true, false, T0);
+        c.RecordAttempt(RebootOutcome.Succeeded, "", T0);
+        var r1 = c.Evaluate(GoodFacts(), T0.AddMinutes(10));
+        Assert(r1 == RebootBlockReason.PendingVerification, "blocked inside the window; got " + r1);
+        var r2 = c.Evaluate(GoodFacts(), T0.AddMinutes(16));
+        Assert(c.Verify == RebootVerify.Unknown, "window end must be Unknown; got " + c.Verify);
+        Assert(r2 == RebootBlockReason.CooldownActive, "no new send before the 3-hour gap; got " + r2);
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicyRateLimits()
+    {
+        // دو ریبوت در ۶ ساعت اخیر → سقف پر
+        var c = new AutoRebootController(new[] { T0.AddHours(-5), T0.AddHours(-4) });
+        c.ObserveExternal(true, false, T0.AddMinutes(-6));
+        var r1 = c.Evaluate(GoodFacts(), T0);
+        Assert(r1 == RebootBlockReason.RateLimited, "two reboots inside 6h must be rate-limited; got " + r1);
+
+        // یک ریبوت ۴ ساعت پیش → آزاد
+        var c2 = new AutoRebootController(new[] { T0.AddHours(-4) });
+        c2.ObserveExternal(true, false, T0.AddMinutes(-6));
+        var r2 = c2.Evaluate(GoodFacts(), T0);
+        Assert(r2 == RebootBlockReason.Allow, "one reboot 4h ago must allow a new one; got " + r2);
+
+        // یک ریبوت ۱ ساعت پیش → فاصله‌ی ۳ ساعته
+        var c3 = new AutoRebootController(new[] { T0.AddHours(-1) });
+        c3.ObserveExternal(true, false, T0.AddMinutes(-6));
+        var r3 = c3.Evaluate(GoodFacts(), T0);
+        Assert(r3 == RebootBlockReason.CooldownActive, "3-hour gap must block; got " + r3);
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicyPersistAcrossRestart()
+    {
+        // ذخیره‌ی تاریخچه در settings.json و بازیابی پس از Restart — محدودیت نباید دور زده شود (گزارش ۵.۲)
+        string dir = Path.Combine(Path.GetTempPath(), "netsanj-test-" + Guid.NewGuid().ToString("N"));
+        Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", dir);
+        try
+        {
+            var s = new AppSettings
+            {
+                AutoRebootEnabled = true,
+                AutoRebootHistory = new List<DateTime> { T0.AddMinutes(-2) },
+                LastAutoRebootAt = T0.AddMinutes(-2),
+                LastAutoRebootOutcome = nameof(RebootOutcome.Succeeded),
+                LastAutoRebootVerify = nameof(RebootVerify.Pending),
+                LastAutoRebootNote = "test"
+            };
+            SettingsStore.Save(s);
+            var loaded = SettingsStore.Load();
+            Assert(loaded.AutoRebootHistory.Count == 1, "history must survive save/load; got " + loaded.AutoRebootHistory.Count);
+            Assert(loaded.LastAutoRebootAt == T0.AddMinutes(-2), "last attempt must survive; got " + loaded.LastAutoRebootAt);
+            Assert(loaded.LastAutoRebootOutcome == nameof(RebootOutcome.Succeeded), "outcome must survive; got " + loaded.LastAutoRebootOutcome);
+
+            // «Restart»: کنترلر تازه از همان تنظیمات — وضعیت Pending باید ادامه یابد
+            var c = new AutoRebootController(loaded.AutoRebootHistory, loaded.LastAutoRebootAt,
+                RebootOutcome.Succeeded, RebootVerify.Pending, loaded.LastAutoRebootNote);
+            c.ObserveExternal(true, false, T0.AddMinutes(-6));
+            var r1 = c.Evaluate(GoodFacts(), T0);
+            Assert(r1 == RebootBlockReason.PendingVerification, "pending must continue across restart; got " + r1);
+
+            // و فاصله‌ی ۳ ساعته هم پابرجاست
+            var c2 = new AutoRebootController(loaded.AutoRebootHistory, loaded.LastAutoRebootAt,
+                RebootOutcome.Succeeded, RebootVerify.None, "");
+            c2.ObserveExternal(true, false, T0.AddMinutes(-6));
+            var r2 = c2.Evaluate(GoodFacts(), T0);
+            Assert(r2 == RebootBlockReason.CooldownActive, "3-hour gap must survive restart; got " + r2);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", null);
+            try { Directory.Delete(dir, true); } catch { }
+        }
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicyDnsFailureBlocks()
+    {
+        var c = new AutoRebootController();
+        // همه‌ی نمونه‌ها شکست ولی IP در دسترس است → خرابی DNS، نه قطعی اینترنت (گزارش ۵.۳)
+        c.ObserveExternal(true, true, T0);
+        var r1 = c.Evaluate(GoodFacts(), T0.AddMinutes(30));
+        Assert(r1 == RebootBlockReason.DnsOnlyFailure, "DNS-only failure must never reboot; got " + r1);
+        var r2 = c.Evaluate(GoodFacts(), T0.AddMinutes(60));
+        Assert(r2 == RebootBlockReason.DnsOnlyFailure, "still blocked after an hour; got " + r2);
+
+        // اگر بعداً IP هم قطع شد، قطعی واقعی از همان لحظه شمرده می‌شود
+        c.ObserveExternal(true, false, T0.AddMinutes(61));
+        var r3 = c.Evaluate(GoodFacts(), T0.AddMinutes(62));
+        Assert(r3 == RebootBlockReason.BelowThreshold, "real outage restarts the threshold; got " + r3);
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicyThreshold()
+    {
+        var c = new AutoRebootController();
+        c.ObserveExternal(true, false, T0);
+        var r1 = c.Evaluate(GoodFacts(threshold: 5), T0.AddMinutes(2));
+        Assert(r1 == RebootBlockReason.BelowThreshold, "2 min < 5 min threshold; got " + r1);
+
+        // اینترنت برگشت → شمارنده صفر می‌شود
+        c.ObserveExternal(false, null, T0.AddMinutes(3));
+        var r2 = c.Evaluate(GoodFacts(threshold: 5), T0.AddMinutes(3));
+        Assert(r2 == RebootBlockReason.ExternalUp, "recovered → no outage; got " + r2);
+
+        // قطعی تازه باید از نو شمرده شود
+        c.ObserveExternal(true, false, T0.AddMinutes(10));
+        var r3 = c.Evaluate(GoodFacts(threshold: 5), T0.AddMinutes(14));
+        Assert(r3 == RebootBlockReason.BelowThreshold, "new outage restarts the timer; got " + r3);
+        var r4 = c.Evaluate(GoodFacts(threshold: 5), T0.AddMinutes(15));
+        Assert(r4 == RebootBlockReason.Allow, "after 5 continuous minutes → Allow; got " + r4);
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicyGatewayDownBlocks()
+    {
+        var c = new AutoRebootController();
+        c.ObserveExternal(true, false, T0);
+        var f = GoodFacts();
+        f.GatewayAlive = false;
+        var r = c.Evaluate(f, T0.AddMinutes(10));
+        Assert(r == RebootBlockReason.GatewayDown, "dead gateway must block; got " + r);
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicyModemNotReadyBlocks()
+    {
+        var c = new AutoRebootController();
+        c.ObserveExternal(true, false, T0);
+        var f = GoodFacts();
+        f.ModemReady = false;
+        var r1 = c.Evaluate(f, T0.AddMinutes(10));
+        Assert(r1 == RebootBlockReason.ModemNotReady, "unreadable modem must block; got " + r1);
+
+        var c2 = new AutoRebootController();
+        c2.ObserveExternal(true, false, T0);
+        var f2 = GoodFacts();
+        f2.CredsPresent = false;
+        var r2 = c2.Evaluate(f2, T0.AddMinutes(10));
+        Assert(r2 == RebootBlockReason.MissingCredentials, "missing credentials must block; got " + r2);
+
+        var c3 = new AutoRebootController();
+        c3.ObserveExternal(true, false, T0);
+        var f3 = GoodFacts();
+        f3.GatewayIp = "";
+        var r3 = c3.Evaluate(f3, T0.AddMinutes(10));
+        Assert(r3 == RebootBlockReason.NoGatewayIp, "unknown gateway ip must block; got " + r3);
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicyAllowWhenAllConditions()
+    {
+        var c = new AutoRebootController();
+        c.ObserveExternal(true, false, T0);
+        var r1 = c.Evaluate(GoodFacts(), T0.AddMinutes(6));
+        Assert(r1 == RebootBlockReason.Allow, "all conditions met → Allow; got " + r1);
+
+        var c2 = new AutoRebootController();
+        c2.ObserveExternal(true, false, T0);
+        var off = GoodFacts();
+        off.Enabled = false;
+        var r2 = c2.Evaluate(off, T0.AddMinutes(6));
+        Assert(r2 == RebootBlockReason.Disabled, "disabled feature must not reboot; got " + r2);
+
+        var c3 = new AutoRebootController();
+        c3.ObserveExternal(true, false, T0);
+        var localOff = GoodFacts();
+        localOff.LocalOn = false;
+        var r3 = c3.Evaluate(localOff, T0.AddMinutes(6));
+        Assert(r3 == RebootBlockReason.LocalOff, "local layer off must block; got " + r3);
+        return Task.CompletedTask;
+    }
+
+    private static Task UptimeParsing()
+    {
+        double u = AutoRebootController.ParseUptimeSeconds("5 hours, 35 mins, 44 secs");
+        Assert(Math.Abs(u - (5 * 3600 + 35 * 60 + 44)) < 0.001, "5h35m44s must parse; got " + u);
+        double d = AutoRebootController.ParseUptimeSeconds("2 days, 1 hour, 5 mins");
+        Assert(Math.Abs(d - (2 * 86400 + 3600 + 300)) < 0.001, "2d1h5m must parse; got " + d);
+        Assert(double.IsNaN(AutoRebootController.ParseUptimeSeconds("")), "empty → NaN");
+        Assert(double.IsNaN(AutoRebootController.ParseUptimeSeconds("بدون عدد")), "no numbers → NaN");
+        return Task.CompletedTask;
+    }
+
+    private static async Task PoolConcurrentRequests()
+    {
+        await using var server = new HttpServer("normal");
+        var tasks = Enumerable.Range(0, 20)
+            .Select(_ => Net.OneShotAsync("127.0.0.1", server.Port, false, "/", CancellationToken.None))
+            .ToArray();
+        var results = await Task.WhenAll(tasks);
+        Assert(results.All(r => r.ok), "all 20 concurrent requests must succeed; failures: " + results.Count(r => !r.ok));
+        var again = await Net.OneShotAsync("127.0.0.1", server.Port, false, "/", CancellationToken.None);
+        Assert(again.ok, "pool must stay healthy after the burst");
+        Net.ResetPool();
+    }
+
+    // ─────────── پایش مودم و ریبوت کامل (۱.۷.۰) ───────────
+
+    private static Task ModemMonitoringActiveMatrix()
+    {
+        // تب مودم فقط با فعال بودن «پایش مودم» و انتخاب نوع مودم دیده می‌شود (شرط صریح کاربر)
+        var s = new AppSettings { LocalEnabled = true, ModemType = "" };
+        Assert(!s.ModemMonitoringActive, "نوع مودم انتخاب نشده → پایش غیرفعال");
+        s.ModemType = "auto";
+        Assert(s.ModemMonitoringActive, "فعال + auto → فعال");
+        s.ModemType = "mci-lt643";
+        Assert(s.ModemMonitoringActive, "فعال + mci-lt643 → فعال");
+        s.LocalEnabled = false;
+        Assert(!s.ModemMonitoringActive, "پایش خاموش → غیرفعال حتی با نوع انتخاب‌شده");
+        s.LocalEnabled = true;
+        s.ModemType = " ";
+        Assert(!s.ModemMonitoringActive, "نوع فقط فاصله → مثل انتخاب‌نشده");
+        return Task.CompletedTask;
+    }
+
+    private static Task LegacySettingsMigration()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "netsanj-test-" + Guid.NewGuid().ToString("N"));
+        Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", dir);
+        try
+        {
+            Directory.CreateDirectory(dir);
+            string path = Path.Combine(dir, "settings.json");
+
+            // ۱) فایل قدیمی بدون کلید ModemType → auto تا کاربران قبلی تب مودم را از دست ندهند
+            File.WriteAllText(path, "{\"LocalEnabled\":true,\"Language\":\"fa\"}");
+            var s1 = SettingsStore.Load();
+            Assert(s1.ModemType == "auto", "legacy file must migrate to auto; got '" + s1.ModemType + "'");
+            Assert(s1.ModemMonitoringActive, "legacy user keeps the modem tab");
+
+            // ۲) انتخاب صریح «بدون مودم» باید بماند و تب پنهان بماند
+            File.WriteAllText(path, "{\"LocalEnabled\":true,\"ModemType\":\"\"}");
+            var s2 = SettingsStore.Load();
+            Assert(s2.ModemType == "", "explicit empty choice must survive; got '" + s2.ModemType + "'");
+            Assert(!s2.ModemMonitoringActive, "explicit none → tab hidden");
+
+            // ۳) نوع انتخاب‌شده‌ی صریح دست نمی‌خورد
+            File.WriteAllText(path, "{\"LocalEnabled\":true,\"ModemType\":\"mci-ha6400\"}");
+            var s3 = SettingsStore.Load();
+            Assert(s3.ModemType == "mci-ha6400", "explicit type must be preserved; got '" + s3.ModemType + "'");
+
+            // ۴) نصب تازه (بدون فایل) → نوع انتخاب نشده، تب پنهان
+            File.Delete(path);
+            var s4 = SettingsStore.Load();
+            Assert(s4.ModemType == "", "fresh install must have no modem type; got '" + s4.ModemType + "'");
+            return Task.CompletedTask;
+        }
+        finally { Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", null); }
+    }
+
+    private static Task PolicyCustomLimits()
+    {
+        // فاصله‌ی سفارشی ۱ ساعت: ریبوت ۲ ساعت پیش → آزاد (پیش‌فرض ۳ ساعت بود و می‌بست)
+        var c = new AutoRebootController(new[] { T0.AddHours(-2) })
+        { Limits = new RebootLimits { MaxPerWindow = 2, MinGap = TimeSpan.FromHours(1), MaxPerDay = 0 } };
+        c.ObserveExternal(true, false, T0.AddMinutes(-6));
+        var r1 = c.Evaluate(GoodFacts(), T0);
+        Assert(r1 == RebootBlockReason.Allow, "custom 1h gap must allow a reboot 2h later; got " + r1);
+
+        // سقف سفارشی ۱ در ۶ ساعت: همان تاریخچه → سقف پر (پیش‌فرض ۲ بود و آزاد می‌داد)
+        var c2 = new AutoRebootController(new[] { T0.AddHours(-2) })
+        { Limits = new RebootLimits { MaxPerWindow = 1, MinGap = TimeSpan.FromHours(1) } };
+        c2.ObserveExternal(true, false, T0.AddMinutes(-6));
+        var r2 = c2.Evaluate(GoodFacts(), T0);
+        Assert(r2 == RebootBlockReason.RateLimited, "custom max-per-window=1 must rate-limit; got " + r2);
+
+        // فاصله‌ی سفارشی هنوز اعمال می‌شود: ریبوت ۳۰ دقیقه پیش → Cooldown
+        var c3 = new AutoRebootController(new[] { T0.AddMinutes(-30) })
+        { Limits = new RebootLimits { MaxPerWindow = 2, MinGap = TimeSpan.FromHours(1) } };
+        c3.ObserveExternal(true, false, T0.AddMinutes(-6));
+        var r3 = c3.Evaluate(GoodFacts(), T0);
+        Assert(r3 == RebootBlockReason.CooldownActive, "custom 1h gap must still block 30min later; got " + r3);
+
+        // محدودیت‌های پیش‌فرض دست‌نخورده‌اند (رفتار ۱.۶ حفظ شده)
+        var c4 = new AutoRebootController(new[] { T0.AddHours(-1) });
+        c4.ObserveExternal(true, false, T0.AddMinutes(-6));
+        var r4 = c4.Evaluate(GoodFacts(), T0);
+        Assert(r4 == RebootBlockReason.CooldownActive, "default 3h gap must remain; got " + r4);
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicyDailyCap()
+    {
+        // دو ریبوت در ۲۴ ساعت اخیر (خارج از پنجره‌ی ۶ ساعته) → سقف روزانه‌ی ۲ پر است
+        var c = new AutoRebootController(new[] { T0.AddHours(-10), T0.AddHours(-8) })
+        { Limits = new RebootLimits { MaxPerWindow = 5, MinGap = TimeSpan.FromHours(1), MaxPerDay = 2 } };
+        c.ObserveExternal(true, false, T0.AddMinutes(-6));
+        var r1 = c.Evaluate(GoodFacts(), T0);
+        Assert(r1 == RebootBlockReason.DailyLimitReached, "2 reboots in 24h must hit the daily cap; got " + r1);
+
+        // ۰ = بدون سقف روزانه → همان تاریخچه آزاد است
+        var c2 = new AutoRebootController(new[] { T0.AddHours(-10), T0.AddHours(-8) })
+        { Limits = new RebootLimits { MaxPerWindow = 5, MinGap = TimeSpan.FromHours(1), MaxPerDay = 0 } };
+        c2.ObserveExternal(true, false, T0.AddMinutes(-6));
+        var r2 = c2.Evaluate(GoodFacts(), T0);
+        Assert(r2 == RebootBlockReason.Allow, "daily cap 0 must mean no cap; got " + r2);
+
+        // یک ریبوت در ۲۴ ساعت با سقف ۲ → هنوز جا هست
+        var c3 = new AutoRebootController(new[] { T0.AddHours(-10) })
+        { Limits = new RebootLimits { MaxPerWindow = 5, MinGap = TimeSpan.FromHours(1), MaxPerDay = 2 } };
+        c3.ObserveExternal(true, false, T0.AddMinutes(-6));
+        var r3 = c3.Evaluate(GoodFacts(), T0);
+        Assert(r3 == RebootBlockReason.Allow, "1 of 2 daily reboots used → allowed; got " + r3);
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicyDryRun()
+    {
+        var c = new AutoRebootController();
+        c.ObserveExternal(true, false, T0);
+        var f = GoodFacts();
+        f.DryRun = true;
+        var r1 = c.Evaluate(f, T0.AddMinutes(6));
+        Assert(r1 == RebootBlockReason.DryRun, "dry-run must never Allow; got " + r1);
+        Assert(c.LastBlock == RebootBlockReason.DryRun, "dry-run must be visible in status; got " + c.LastBlock);
+
+        f.DryRun = false;
+        var r2 = c.Evaluate(f, T0.AddMinutes(6));
+        Assert(r2 == RebootBlockReason.Allow, "same facts without dry-run → Allow; got " + r2);
+        return Task.CompletedTask;
+    }
+
+    private static async Task HttpProbeStrictVerification()
+    {
+        // مقصد سوم (Firefox): پاسخ درست باید 200 + متن «success» باشد
+        await using var srv = new HttpServer("success-text");
+        var ok1 = await Net.HttpProbeAsync("127.0.0.1", srv.Port, false, "/success.txt", 200, "success", CancellationToken.None);
+        Assert(ok1.ok, "correct 200+success body must pass; err=" + ok1.err);
+
+        // جعل فایروال: به‌جای 204 مورد انتظار، پاسخ 200 جعلی می‌آید → باید رد شود
+        var forged1 = await Net.HttpProbeAsync("127.0.0.1", srv.Port, false, "/generate_204", 204, "", CancellationToken.None);
+        Assert(!forged1.ok, "200 where 204 expected must be rejected as forged");
+
+        // جعل محتوا: 200 با بدنه‌ی اشتباه به‌جای «success» → باید رد شود
+        await using var forgedSrv = new HttpServer("forged");
+        var forged2 = await Net.HttpProbeAsync("127.0.0.1", forgedSrv.Port, false, "/success.txt", 200, "success", CancellationToken.None);
+        Assert(!forged2.ok, "wrong body must be rejected as forged");
+
+        // پاسخ درست 204 بدون بدنه → قبول؛ و 204 به‌جای 200+success → رد
+        await using var okSrv = new HttpServer("close");
+        var ok2 = await Net.HttpProbeAsync("127.0.0.1", okSrv.Port, false, "/generate_204", 204, "", CancellationToken.None);
+        Assert(ok2.ok, "true 204 must pass; err=" + ok2.err);
+        var forged3 = await Net.HttpProbeAsync("127.0.0.1", okSrv.Port, false, "/success.txt", 200, "success", CancellationToken.None);
+        Assert(!forged3.ok, "204 where 200+success expected must be rejected");
+    }
+
     private sealed class MciSimServer : IAsyncDisposable
     {
         public int Port { get; }
         public readonly List<string> Log = new();
         public bool WrongPassword;      // setUserCheck → state 4
         public int StateTwoTimes;       // این‌ تعداد اولین setUserCheck → state 2 (کاربر دیگر وارد است)
+
+        // ── ریبوت (LT643: systemreboot.cgi?Command=Reset) — حالات واقعی پاسخ مودم ──
+        public bool HasSessionStok;     // LT643: maintenance.cgi?Command=getSessinStok → توکن X-Stok
+        public SimRebootMode RebootMode = SimRebootMode.Ok;
+        public int RebootCommands;      // تعداد فرمان‌های systemreboot دریافت‌شده
         private int _stateTwoSeen;
         private readonly TcpListener _listener;
         private readonly CancellationTokenSource _cts = new();
@@ -1254,14 +1846,16 @@ internal static class Program
                     var parts = head.Split("\r\n")[0].Split(' ');
                     string method = parts.Length > 0 ? parts[0] : "GET";
                     string path = parts.Length > 1 ? parts[1] : "/";
-                    await s.WriteAsync(Route(method, path, body, head), _cts.Token);
+                    var response = Route(method, path, body, head);
+                    if (response != null) await s.WriteAsync(response, _cts.Token);
+                    // حالت Drop: درخواست خوانده شد ولی اتصال بدون پاسخ بسته می‌شود (مثل مودمی که ریبوت کرده)
                     // Connection: close — هر درخواست اتصال تازه‌اش را می‌سازد
                 }
                 catch { /* تست‌ها خودشان assert می‌کنند */ }
             }
         }
 
-        private byte[] Route(string method, string path, string body, string head)
+        private byte[]? Route(string method, string path, string body, string head)
         {
             lock (Log) Log.Add(method + " " + path + (body.Length > 0 ? "  body=" + body : ""));
             bool hasSession = head.Contains("session_id=" + Session, StringComparison.OrdinalIgnoreCase);
@@ -1301,9 +1895,26 @@ internal static class Program
                 return LoginPage();
             }
             if (path.Contains("maintenance.cgi", StringComparison.Ordinal))
-                return LoginPage();   // HA6400 این endpoint را ندارد — درایور باید بی‌خیالش شود
+            {
+                // LT643: maintenance.cgi?Command=getSessinStok → توکن X-Stok برای POSTها؛ HA6400 این endpoint را ندارد
+                if (HasSessionStok && path.Contains("Command=getSessinStok", StringComparison.Ordinal))
+                    return Xml("<xml><sess_stok>SESS789</sess_stok></xml>");
+                return LoginPage();
+            }   // HA6400 این endpoint را ندارد — درایور باید بی‌خیالش شود
 
-            if (!hasSession) return LoginPage();   // catch-all: بدون نشست، همه‌چیز = صفحهٔ ورود
+            if (!hasSession) return LoginPage();
+
+            if (method == "POST" && path.Contains("systemreboot.cgi", StringComparison.Ordinal))
+            {
+                RebootCommands++;
+                return RebootMode switch
+                {
+                    SimRebootMode.Ok => Xml("<xml><reboot><state>1</state></reboot></xml>"),
+                    SimRebootMode.Error500 => Resp("<xml><error>busy</error></xml>", code: "500 Internal Server Error"),
+                    SimRebootMode.Login => LoginPage(),
+                    _ => null
+                };
+            }   // catch-all: بدون نشست، همه‌چیز = صفحهٔ ورود
 
             if (method == "GET")
             {
@@ -1378,11 +1989,11 @@ internal static class Program
             "<clilist><lease_nip>192.168.1.100</lease_nip><lease_mac>54:27:1e:ef:a4:c3</lease_mac><lease_hostname>DESKTOP&#45;HFOLGPJ</lease_hostname></clilist>" +
             "</xml>";
 
-        private static byte[] Resp(string bodyText, string contentType = "text/xml", string extra = "")
+        private static byte[] Resp(string bodyText, string contentType = "text/xml", string extra = "", string code = "200 OK")
         {
             var b = Encoding.UTF8.GetBytes(bodyText);
             var head = Encoding.ASCII.GetBytes(
-                "HTTP/1.1 200 OK\r\nContent-Type: " + contentType + "; charset=utf-8\r\n" +
+                "HTTP/1.1 " + code + "\r\nContent-Type: " + contentType + "; charset=utf-8\r\n" +
                 "Content-Length: " + b.Length + "\r\nConnection: close\r\nCache-Control: no-store\r\n" +
                 (extra.Length > 0 ? extra + "\r\n" : "") + "\r\n");
             var all = new byte[head.Length + b.Length];

@@ -22,6 +22,7 @@ public sealed class NetMonitor
     public event Action<Transition>? TransitionOccurred;
     public event Action<string>? Log;
 
+    private readonly SemaphoreSlim _checkGate = new(1, 1);
     private CancellationTokenSource? _cts;
     private Task? _loop;
     public Snapshot? Last { get; private set; }
@@ -40,7 +41,29 @@ public sealed class NetMonitor
     // ── تاریخچه رویدادها (تعداد بررسی‌های هر وضعیت؛ برای خلاصه ۲۴ ساعت) ──
     private readonly Queue<(DateTime t, int level, VpnStatus vpn)> _events = new();
 
-    public NetMonitor(AppSettings settings) { Settings = settings; }
+    // ── ریبوت خودکار: منطق تصمیم و تأیید در AutoRebootController (جدا و بدون I/O تا تست‌پذیر بماند) ──
+    private readonly AutoRebootController _reboot;
+    private RebootBlockReason _lastLoggedRebootBlock = RebootBlockReason.Allow;
+
+    public NetMonitor(AppSettings settings)
+    {
+        Settings = settings;
+        // محدودیت‌ها و وضعیت Pending از تنظیمات بازیابی می‌شوند تا با Restart برنامه دور زده نشوند (گزارش ۵.۲)
+        RebootOutcome? restoredOutcome =
+            Enum.TryParse<RebootOutcome>(settings.LastAutoRebootOutcome, out var o) ? o : (RebootOutcome?)null;
+        RebootVerify restoredVerify =
+            Enum.TryParse<RebootVerify>(settings.LastAutoRebootVerify, out var v) ? v : RebootVerify.None;
+        _reboot = new AutoRebootController(
+            settings.AutoRebootHistory,
+            settings.LastAutoRebootAt,
+            restoredOutcome,
+            restoredVerify,
+            settings.LastAutoRebootNote);
+    }
+
+    /// <summary>وضعیت زنده‌ی ریبوت خودکار برای نمایش در رابط کاربری</summary>
+    public RebootStatusInfo RebootStatus =>
+        _reboot.Status(DateTime.Now, Settings.AutoRebootOutageMinutes, Settings.AutoRebootEnabled);
 
     public bool Running => _loop != null && !_loop.IsCompleted;
 
@@ -70,8 +93,12 @@ public sealed class NetMonitor
 
     public async Task<Snapshot> CheckOnceAsync(CancellationToken ct, bool fetchGeo = true)
     {
+        bool entered = false;
         try
         {
+            // بررسی دستی و حلقه‌ی خودکار هرگز هم‌زمان به مودم/شبکه دست نمی‌زنند.
+            await _checkGate.WaitAsync(ct);
+            entered = true;
             return await CheckOnceCoreAsync(ct, fetchGeo);
         }
         catch (OperationCanceledException)
@@ -82,6 +109,10 @@ public sealed class NetMonitor
             s.Cancelled = true;
             s.Level = prev?.Level ?? 0;
             return s;
+        }
+        finally
+        {
+            if (entered) _checkGate.Release();
         }
     }
 
@@ -105,25 +136,37 @@ public sealed class NetMonitor
         snap.Metered = Net.IsMetered();
 
         // ── لایه‌ی محلی (مودم/وای‌فای) — قبل از تست‌های بیرونی، چون این‌ها اینترنت مصرف نمی‌کنند ──
-        var localTask = Settings.LocalEnabled ? CheckLocalAsync(ct) : null;
+        var localTask = Settings.ModemMonitoringActive ? CheckLocalAsync(ct) : null;
 
-        // ── بین‌الملل (موازی) ──
-        var cfTask = Net.HttpPingAsync("cp.cloudflare.com", 443, true, "/generate_204", ct);
-        var ggTask = Net.HttpPingAsync("connectivitycheck.gstatic.com", 443, true, "/generate_204", ct);
-        await Task.WhenAll(cfTask, ggTask);
-        var cf = cfTask.Result; var gg = ggTask.Result;
+        // ── بین‌الملل: سه مقصد، چند نمونه از هر کدام؛ Jitter بین نمونه‌های همان مقصد است ──
+        // پاسخ‌ها با کد وضعیت/محتوای مورد انتظار راستی‌آزمایی می‌شوند تا نتایج جعلی فایروال «وصل» حساب نشوند
+        // (مقصد سوم — Firefox — روی شبکه‌ای غیرمعمول‌تر از Cloudflare/Google است)
+        var cfTask = SampleIntlHostAsync("cp.cloudflare.com", "/generate_204", 204, "", ct);
+        var ggTask = SampleIntlHostAsync("connectivitycheck.gstatic.com", "/generate_204", 204, "", ct);
+        var altTask = SampleIntlHostAsync(AltProbeHost, "/success.txt", 200, "success", ct);
+        await Task.WhenAll(cfTask, ggTask, altTask);
+        var cfSamples = cfTask.Result;
+        var ggSamples = ggTask.Result;
+        var altSamples = altTask.Result;
+        var allSamples = cfSamples.Concat(ggSamples).Concat(altSamples).ToArray();
+        var okTimes = allSamples.Where(x => x.HasValue).Select(x => x!.Value).ToList();
 
         snap.Intl = new IntlResult
         {
-            CfOk = cf.ok, CfMs = (int)Math.Max(0, cf.ms),
-            GoogleOk = gg.ok, GoogleMs = (int)Math.Max(0, gg.ms),
+            CfOk = cfSamples.Any(x => x.HasValue),
+            CfMs = (int)Math.Max(0, cfSamples.Where(x => x.HasValue).Select(x => x!.Value).DefaultIfEmpty(0).Average()),
+            GoogleOk = ggSamples.Any(x => x.HasValue),
+            GoogleMs = (int)Math.Max(0, ggSamples.Where(x => x.HasValue).Select(x => x!.Value).DefaultIfEmpty(0).Average()),
+            AltHost = AltProbeHost,
+            AltOk = altSamples.Any(x => x.HasValue),
+            AltMs = (int)Math.Max(0, altSamples.Where(x => x.HasValue).Select(x => x!.Value).DefaultIfEmpty(0).Average()),
+            SampleCount = allSamples.Length,
+            LostCount = allSamples.Count(x => !x.HasValue),
+            PacketLossPct = CalculatePacketLossPct(allSamples.Length, okTimes.Count),
+            JitterMs = MeanAvailableJitter(CalculateJitter(cfSamples), CalculateJitter(ggSamples), CalculateJitter(altSamples)),
+            Ok = okTimes.Count > 0,
+            AvgMs = okTimes.Count > 0 ? okTimes.Average() : -1
         };
-        var okTimes = new List<double>();
-        if (cf.ok) okTimes.Add(cf.ms);
-        if (gg.ok) okTimes.Add(gg.ms);
-        snap.Intl.Ok = okTimes.Count > 0;
-        snap.Intl.AvgMs = okTimes.Count > 0 ? okTimes.Average() : -1;
-        snap.Intl.JitterMs = okTimes.Count > 1 ? Math.Abs(cf.ms - gg.ms) : 0;
 
         // ── داخلی (موازی، فقط HEAD) ──
         Net.TimeoutMs = Math.Min(Settings.TimeoutMs, 6000);   // سایت‌های داخلی بعضاً کندند؛ ولی نباید کل بررسی را معطل کنند
@@ -202,6 +245,7 @@ public sealed class NetMonitor
             };
         }
 
+        await CheckAutoRebootAsync(snap, ct);
         Evaluate(snap);
         Last = snap;
         lock (_events)
@@ -211,6 +255,134 @@ public sealed class NetMonitor
         }
         return snap;
     }
+
+    private async Task CheckAutoRebootAsync(Snapshot snap, CancellationToken ct)
+    {
+        // ── تأیید غیرمستقیم نتیجه‌ی فرمان قبلی — حتی وقتی ارسال جدید مجاز نیست (گزارش ۵.۱) ──
+        _reboot.ObserveGateway(snap.Local?.GatewayReachable == true, snap.Time);
+        _reboot.ObserveUptime(AutoRebootController.ParseUptimeSeconds(snap.Modem?.Uptime), snap.Time);
+        _reboot.ObserveInternet(snap.Intl.Ok, snap.Time);
+
+        // ── تفکیک خرابی DNS از قطعی کامل اینترنت (گزارش ۵.۳) ──
+        bool allLost = snap.Intl.SampleCount > 0 && snap.Intl.LostCount >= snap.Intl.SampleCount;
+        bool? ipReachable = null;
+        if (allLost && Settings.AutoRebootEnabled && Settings.ModemMonitoringActive)
+        {
+            ipReachable = await Net.IpReachableAsync(ct);
+            snap.Intl.DnsFailure = ipReachable == true;
+        }
+        _reboot.ObserveExternal(allLost, ipReachable, snap.Time);
+
+        // محدودیت‌های قابل تنظیم کاربر — پیش از هر تصمیم از تنظیمات خوانده می‌شوند
+        _reboot.Limits = new RebootLimits
+        {
+            MaxPerWindow = Math.Clamp(Settings.AutoRebootMaxPerWindow, 1, 5),
+            MinGap = TimeSpan.FromHours(Math.Clamp(Settings.AutoRebootMinGapHours, 1, 24)),
+            MaxPerDay = Math.Clamp(Settings.AutoRebootDailyMax, 0, 10)
+        };
+
+        int threshold = Math.Clamp(Settings.AutoRebootOutageMinutes, 1, 60);
+        var reason = _reboot.Evaluate(new RebootFacts
+        {
+            Enabled = Settings.AutoRebootEnabled,
+            LocalOn = Settings.ModemMonitoringActive,
+            GatewayAlive = snap.Local?.GatewayReachable == true,
+            ModemReady = snap.Modem is { MciDetected: true, Readable: true },
+            CredsPresent = !string.IsNullOrWhiteSpace(Settings.ModemLoginUser) && !string.IsNullOrEmpty(Settings.ModemLoginPass),
+            DryRun = Settings.AutoRebootDryRun,
+            GatewayIp = snap.Local?.GatewayIp ?? "",
+            ThresholdMinutes = threshold
+        }, snap.Time);
+
+        if (reason != RebootBlockReason.Allow)
+        {
+            // فقط دلایل مهم، یک بار گفته می‌شوند (نه در هر بررسی) — بقیه در وضعیت ریبوت رابط می‌آیند
+            if (reason != _lastLoggedRebootBlock)
+            {
+                if (reason == RebootBlockReason.PendingVerification)
+                    Log?.Invoke("ریبوت خودکار: نتیجه‌ی فرمان قبلی هنوز معلوم نیست؛ فرمان تکراری ارسال نمی‌شود");
+                else if (reason == RebootBlockReason.DnsOnlyFailure)
+                    Log?.Invoke("ریبوت خودکار انجام نشد: نمونه‌ها شکستند ولی IP در دسترس است — مشکل DNS است، نه قطعی اینترنت");
+                else if (reason == RebootBlockReason.DryRun)
+                    Log?.Invoke("ریبوت خودکار (حالت آزمایشی): شرایط ریبوت برقرار است ولی فرمانی ارسال نمی‌شود");
+                _lastLoggedRebootBlock = reason;
+            }
+            if (_reboot.Dirty) PersistRebootState();
+            return;
+        }
+        _lastLoggedRebootBlock = RebootBlockReason.Allow;
+
+        string host = snap.Local!.GatewayIp;
+        Log?.Invoke($"اینترنت خارجی {threshold} دقیقه قطع و Gateway پاسخ‌گو است؛ ارسال فرمان ریبوت نرم مودم");
+        var (outcome, note) = await LocalNet.RebootMciAsync(host, Settings.GatewayHttpPort,
+            Settings.ModemLoginUser, Settings.ModemLoginPass, Math.Clamp(Settings.TimeoutMs, 2500, 10000),
+            Settings.ModemHttpsFirst, ct);
+
+        // هر فرمان «ارسال‌شده» (موفق یا نامشخص) ثبت می‌شود تا در محدودیت‌ها شمرده شود
+        _reboot.RecordAttempt(outcome, note, snap.Time);
+        PersistRebootState();
+        Log?.Invoke(outcome switch
+        {
+            RebootOutcome.Succeeded => "ریبوت خودکار: " + note,
+            RebootOutcome.Indeterminate => "ریبوت خودکار — نتیجه نامشخص: " + note + "؛ تا مشخص شدن وضعیت مودم فرمان تکراری نمی‌رود",
+            _ => "ریبوت خودکار انجام نشد: " + note
+        });
+    }
+
+    /// <summary>پایدارسازی تاریخچه و وضعیت ریبوت در settings.json تا با Restart برنامه دور زده نشود</summary>
+    private void PersistRebootState()
+    {
+        Settings.AutoRebootHistory = _reboot.History.ToList();
+        Settings.LastAutoRebootAt = _reboot.LastTryAt;
+        Settings.LastAutoRebootOutcome = _reboot.LastOutcome?.ToString() ?? "";
+        Settings.LastAutoRebootVerify = _reboot.Verify.ToString();
+        Settings.LastAutoRebootNote = _reboot.LastNote;
+        SettingsStore.Save(Settings);
+        _reboot.ClearDirty();
+    }
+
+    /// <summary>مقصد سوم و غیرمعمول — شبکه‌ای متفاوت از Cloudflare/Google (مقاوم در برابر جعل پاسخ فایروال)</summary>
+    private const string AltProbeHost = "detectportal.firefox.com";
+
+    private static async Task<List<double?>> SampleIntlHostAsync(string host, string path, int expectCode, string expectBody, CancellationToken ct)
+    {
+        const int samples = 3;
+        var results = new List<double?>(samples);
+        for (int i = 0; i < samples; i++)
+        {
+            var r = await Net.HttpProbeAsync(host, 443, true, path, expectCode, expectBody, ct);
+            results.Add(r.ok ? r.ms : null);
+            if (i + 1 < samples) await Task.Delay(150, ct);
+        }
+        return results;
+    }
+
+    internal static double CalculateJitter(IReadOnlyList<double?> samples)
+    {
+        double sum = 0;
+        int pairs = 0;
+        double? previous = null;
+        foreach (var sample in samples)
+        {
+            if (!sample.HasValue) { previous = null; continue; }
+            if (previous.HasValue)
+            {
+                sum += Math.Abs(sample.Value - previous.Value);
+                pairs++;
+            }
+            previous = sample;
+        }
+        return pairs == 0 ? double.NaN : sum / pairs;
+    }
+
+    private static double MeanAvailableJitter(params double[] values)
+    {
+        var valid = values.Where(double.IsFinite).ToArray();
+        return valid.Length == 0 ? 0 : valid.Average();
+    }
+
+    internal static double CalculatePacketLossPct(int total, int succeeded) =>
+        total <= 0 ? 0 : Math.Clamp((total - succeeded) * 100.0 / total, 0, 100);
 
     private async Task<ProxyCheck> CheckProxyAsync(CancellationToken ct)
     {
@@ -611,21 +783,24 @@ public sealed class NetMonitor
         };
     }
 
-    private Transition? ProxyTransition(Snapshot snap, Snapshot prev)
+    internal Transition? ProxyTransition(Snapshot snap, Snapshot prev)
     {
-        if (snap.Proxy == null && prev.Proxy == null) return null;
+        if (snap.Proxy == null || snap.Vpn == VpnStatus.Unknown) return null;
         var cur = snap.Vpn;
-        var old = prev.Vpn;
-        if (cur == old) { _proxyFailStreak = 0; return null; }
 
-        // قطع پروکسی: فقط بعد از ۲ شکست پیاپی (کلاینت فیلترشکن ممکن است لحظه‌ای ری‌استارت شود)
+        // شکست‌های متوالی باید حتی وقتی وضعیت دو Snapshot یکسان است شمرده شوند.
+        // قبلاً مقایسه cur با prev.Vpn قبل از افزایش شمارنده، آن را هر بار صفر می‌کرد.
         if (cur == VpnStatus.NotWorking && snap.VpnCase == VpnCase.ProxyUnreachable)
         {
             _proxyFailStreak++;
             if (_proxyFailStreak < 2) return null;
         }
-        else _proxyFailStreak = 0;
+        else
+        {
+            _proxyFailStreak = 0;
+        }
 
+        if (cur == _reportedVpn) return null;
         _reportedVpn = cur;
         return new Transition
         {
