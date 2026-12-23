@@ -1,0 +1,27 @@
+{
+  "format": "netsanj.modem-profile",
+  "formatVersion": 1,
+  "id": "bad-retry-ref",
+  "profileVersion": "1.0.0",
+  "label": { "fa": "نمونه‌ی نامعتبر — ارجاع retry ناموجود", "en": "Invalid sample — retry target missing" },
+  "technology": "lte",
+  "connection": { "transport": "http", "style": "form-html", "defaultHosts": ["192.168.1.1"], "defaultPort": 80 },
+  "auth": {
+    "method": "form-session",
+    "login": {
+      "totalTimeoutMs": 8000,
+      "steps": [
+        {
+          "id": "login",
+          "request": { "method": "POST", "path": "/login.cgi", "body": "u={username}&p={password}" },
+          "extract": { "state": { "from": "body", "xmlTag": "login_state" } },
+          "branches": [
+            { "when": { "var": "state", "equals": "2" }, "retry": "nosuchstep", "maxRetries": 2 }
+          ]
+        }
+      ]
+    }
+  },
+  "capabilities": { "signal": false, "usage": false, "devices": false, "wan": false, "uptime": false, "reboot": false },
+  "commands": {}
+}

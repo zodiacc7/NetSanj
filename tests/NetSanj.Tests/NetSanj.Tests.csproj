@@ -16,4 +16,11 @@
     <Compile Include="..\..\NetSanj\NetCore\*.cs" Link="Core\%(Filename)%(Extension)" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- پروفایل‌های رسمی برای تست «همه‌ی پروفایل‌های مخزن معتبرند» -->
+    <Content Include="..\..\profiles\modems\*.json" Link="modems\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <!-- نمونه‌های نامعتبر — هر کدام باید دست‌کم یک خطای اعتبارسنجی بگیرند -->
+    <None Update="fixtures\invalid\*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

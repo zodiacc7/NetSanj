@@ -1,0 +1,15 @@
+{
+  "format": "netsanj.modem-profile",
+  "formatVersion": 1,
+  "id": "bad-header-injection",
+  "profileVersion": "1.0.0",
+  "label": { "fa": "نمونه‌ی نامعتبر — تزریق هدر", "en": "Invalid sample — header injection" },
+  "technology": "other",
+  "connection": {
+    "transport": "http", "style": "html-scrape", "defaultHosts": ["192.168.1.1"], "defaultPort": 80,
+    "defaultHeaders": { "X-Test": "ok\r\nX-Injected: yes" }
+  },
+  "auth": { "method": "none" },
+  "capabilities": { "signal": false, "usage": false, "devices": false, "wan": false, "uptime": false, "reboot": false },
+  "commands": {}
+}

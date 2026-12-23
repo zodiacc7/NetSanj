@@ -354,15 +354,15 @@ public static class Lang
     public static string ResetSettingsBody => T("همه تنظیمات به مقادیر پیش‌فرض برمی‌گردد. تاریخچه پاک نمی‌شود.", "All settings return to defaults. History is kept.");
     public static string ResetDone => T("تنظیمات به پیش‌فرض برگشت", "Settings were reset");
     public static string DataPathLbl => T("محل ذخیره تنظیمات و تاریخچه", "Settings and history are stored in");
-    public static string AppVersion => "1.7.0.pre.1";
+    public static string AppVersion => "2.0.0.pre.1";
 
     // ───────────── پایش مودم (تنظیمات) ─────────────
     public static string ModemMonitorSection => T("پایش مودم", "Modem monitoring");
     public static string ModemMonitorEnableLbl => T("فعال‌سازی پایش مودم", "Enable modem monitoring");
     public static string ModemTypeLbl => T("نوع مودم", "Modem type");
     public static string ModemTypeHint => T(
-        "با فعال بودن پایش مودم و انتخاب نوع مودم، تب «مودم و خانه» نمایش داده می‌شود و سایر تنظیمات مودم زیرمجموعه‌ی همین بخش‌اند.",
-        "When modem monitoring is enabled and a modem type is selected, the “Modem & Home” tab is shown and the other modem settings live under this section.");
+        "با فعال بودن پایش مودم و انتخاب نوع مودم، تب «مودم و خانه» نمایش داده می‌شود و سایر تنظیمات مودم زیرمجموعه‌ی همین بخش‌اند. موتور اجرای کامل پروفایل‌ها (استاندارد NMP-1) در فاز بعدی فعال می‌شود.",
+        "When modem monitoring is enabled and a modem type is selected, the “Modem & Home” tab is shown and the other modem settings live under this section. The full profile execution engine (NMP-1 standard) arrives in the next phase.");
     public static string ModemTypeNone => T("انتخاب نشده (بدون مودم)", "Not selected (no modem)");
     public static string ModemTypeAuto => T("تشخیص خودکار", "Auto-detect");
     public static string ModemTypeLt643 => "MCI LT643 (EG3013TW)";
@@ -371,13 +371,23 @@ public static class Lang
     public static string ModemTypeZte => "ZTE";
     public static string ModemTypeGeneric => T("سایر (عمومی)", "Other (generic)");
 
+    // ───────────── پروفایل‌های مودم (استاندارد NMP-1) ─────────────
+    public static string ProfilesUpdateBtn => T("دریافت پروفایل‌ها از گیتهاب", "Get profiles from GitHub");
+    public static string ProfilesOpenBtn => T("پوشه‌ی پروفایل‌ها", "Profiles folder");
+    public static string ProfilesUpdating => T("در حال دریافت از گیتهاب…", "Fetching from GitHub…");
+    public static string ProfilesStatusText(int count, int errors) => errors > 0
+        ? T($"{count} پروفایل مودم بارگذاری شد — {errors} فایل نامعتبر رد شد",
+            $"{count} modem profiles loaded — {errors} invalid file(s) rejected")
+        : T($"{count} پروفایل مودم بارگذاری شد (استاندارد NMP-1 — پوشه‌ی گیتهاب: profiles/modems)",
+            $"{count} modem profiles loaded (NMP-1 standard — GitHub folder: profiles/modems)");
+
     // ───────────── ریبوت خودکار مودم MCI ─────────────
     public static string AutoRebootSection => T("ریبوت خودکار مودم MCI", "MCI modem auto-reboot");
     public static string AutoRebootEnableLbl => T("فعال‌سازی ریبوت خودکار هنگام قطعی اینترنت خارجی", "Enable auto-reboot when external internet is down");
-    public static string AutoRebootMinutesLbl => T("مدت قطعی پیوسته قبل از ریبوت (دقیقه)", "Outage duration before reboot (minutes)");
-    public static string AutoRebootMaxLbl => T("حداکثر ریبوت در ۶ ساعت", "Max reboots per 6 hours");
-    public static string AutoRebootGapLbl => T("حداقل فاصله بین دو ریبوت (ساعت)", "Minimum gap between reboots (hours)");
-    public static string AutoRebootDailyLbl => T("حداکثر ریبوت در ۲۴ ساعت (۰ = بدون سقف)", "Max reboots per 24 hours (0 = no cap)");
+    // سه فیلد تنظیمات ریبوت خودکار — دقیقاً به شکل درخواستی کاربر
+    public static string AutoRebootMinutesLbl => T("مدت قطعی پیوسته قبل ریبوت(دقیقه):", "Continuous outage before reboot (minutes):");
+    public static string AutoRebootGapLbl => T("حداکثر 1 ریبوت در هر (ساعت):", "At most 1 reboot every (hours):");
+    public static string AutoRebootDailyLbl => T("حداکثر ریبوت در هر 24 ساعت(0 = بدون سقف):", "Max reboots per 24 hours (0 = no cap):");
     public static string AutoRebootDryRunLbl => T("حالت آزمایشی (Dry Run) — فقط گزارش تصمیم، بدون ارسال فرمان", "Dry-run mode — report decisions only, never send the command");
     public static string AutoRebootDryRunActive => T("حالت آزمایشی فعال است — فرمانی ارسال نمی‌شود.", "Dry-run is active — no command will be sent.");
     public static string AutoRebootNote => T(
@@ -409,7 +419,8 @@ public static class Lang
     public static string RebootBlockText(RebootBlockReason r) => r switch
     {
         RebootBlockReason.PendingVerification => T("در انتظار نتیجه‌ی فرمان قبلی", "waiting for the previous command's result"),
-        RebootBlockReason.DnsOnlyFailure => T("مشکل DNS — ریبوت انجام نمی‌شود", "DNS problem — no reboot"),
+        RebootBlockReason.DnsOnlyFailure => T("خرابی DNS تأیید شد — ریبوت انجام نمی‌شود", "DNS failure confirmed — no reboot"),
+        RebootBlockReason.IpPathAvailable => T("مسیر IP باز است و DNS کار می‌کند — قطعی کامل نیست؛ ریبوت نمی‌کنیم", "IP path is open and DNS works — not a full outage; no reboot"),
         RebootBlockReason.RateLimited => T("سقف ریبوت در ۶ ساعت پر است", "6-hour reboot limit reached"),
         RebootBlockReason.CooldownActive => T("فاصله‌ی حداقل بین ریبوت‌ها رعایت نشده", "minimum gap between reboots not reached"),
         RebootBlockReason.DailyLimitReached => T("سقف روزانه‌ی ریبوت پر است", "daily reboot limit reached"),

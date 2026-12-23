@@ -263,21 +263,31 @@ public sealed class NetMonitor
         _reboot.ObserveUptime(AutoRebootController.ParseUptimeSeconds(snap.Modem?.Uptime), snap.Time);
         _reboot.ObserveInternet(snap.Intl.Ok, snap.Time);
 
-        // ── تفکیک خرابی DNS از قطعی کامل اینترنت (گزارش ۵.۳) ──
+        // ── تفکیک DNS / مسیر IP / HTTP (گزارش بازبینی ۳.۴) — تست DNS و تست IP «مستقل» از هم ──
+        // نکته: موفقیت TCP به‌تنهایی خرابی DNS را ثابت نمی‌کند؛ DnsFailure فقط وقتی ثبت می‌شود که
+        // تست DNS مستقل واقعاً شکست خورده باشد و مسیر IP باز باشد.
         bool allLost = snap.Intl.SampleCount > 0 && snap.Intl.LostCount >= snap.Intl.SampleCount;
-        bool? ipReachable = null;
+        bool? ipPathOpen = null;
+        bool? dnsResolves = null;
         if (allLost && Settings.AutoRebootEnabled && Settings.ModemMonitoringActive)
         {
-            ipReachable = await Net.IpReachableAsync(ct);
-            snap.Intl.DnsFailure = ipReachable == true;
+            var ipTask = Net.IpPathOpenAsync(ct);
+            var dnsTask = Net.DnsResolvesAsync(ct);
+            ipPathOpen = await ipTask;
+            dnsResolves = await dnsTask;
+            snap.Intl.DnsFailure = ipPathOpen == true && dnsResolves == false;
         }
-        _reboot.ObserveExternal(allLost, ipReachable, snap.Time);
+        _reboot.ObserveExternal(allLost, dnsResolves, ipPathOpen, snap.Time);
 
         // محدودیت‌های قابل تنظیم کاربر — پیش از هر تصمیم از تنظیمات خوانده می‌شوند
+        // محدودیت‌ها از سه فیلد کاربر: «حداکثر 1 ریبوت در هر N ساعت» یعنی هم فاصله‌ی N ساعته و هم
+        // سقف سازگار در بازه‌ی ۶ ساعته (ceil(6/N)) — تا برچسب رابط گمراه‌کننده نباشد.
+        // با مقدار پیش‌فرض N=3 همان «۲ ریبوت در ۶ ساعت» قبلی به‌دست می‌آید (رفتار پیش‌فرض تغییر نمی‌کند).
+        int gapHours = Math.Clamp(Settings.AutoRebootMinGapHours, 1, 24);
         _reboot.Limits = new RebootLimits
         {
-            MaxPerWindow = Math.Clamp(Settings.AutoRebootMaxPerWindow, 1, 5),
-            MinGap = TimeSpan.FromHours(Math.Clamp(Settings.AutoRebootMinGapHours, 1, 24)),
+            MaxPerWindow = Math.Clamp((int)Math.Ceiling(6.0 / gapHours), 1, 6),
+            MinGap = TimeSpan.FromHours(gapHours),
             MaxPerDay = Math.Clamp(Settings.AutoRebootDailyMax, 0, 10)
         };
 
@@ -302,7 +312,9 @@ public sealed class NetMonitor
                 if (reason == RebootBlockReason.PendingVerification)
                     Log?.Invoke("ریبوت خودکار: نتیجه‌ی فرمان قبلی هنوز معلوم نیست؛ فرمان تکراری ارسال نمی‌شود");
                 else if (reason == RebootBlockReason.DnsOnlyFailure)
-                    Log?.Invoke("ریبوت خودکار انجام نشد: نمونه‌ها شکستند ولی IP در دسترس است — مشکل DNS است، نه قطعی اینترنت");
+                    Log?.Invoke("ریبوت خودکار انجام نشد: خرابی DNS تأیید شد (نام‌ها resolve نمی‌شوند ولی مسیر IP باز است)");
+                else if (reason == RebootBlockReason.IpPathAvailable)
+                    Log?.Invoke("ریبوت خودکار انجام نشد: DNS کار می‌کند و مسیر IP باز است — قطعی کامل اینترنت تأیید نشد");
                 else if (reason == RebootBlockReason.DryRun)
                     Log?.Invoke("ریبوت خودکار (حالت آزمایشی): شرایط ریبوت برقرار است ولی فرمانی ارسال نمی‌شود");
                 _lastLoggedRebootBlock = reason;

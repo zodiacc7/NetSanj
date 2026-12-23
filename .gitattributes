@@ -1,0 +1,5 @@
+# بایت‌های پروفایل‌های مودم باید در همه‌ی سیستم‌عامل‌ها یکسان بمانند —
+# sha256 آن‌ها در profiles/modems/index.json ثبت شده و در CI و برنامه تطبیق داده می‌شود.
+profiles/modems/*.json text eol=lf
+docs/modem-profile/*.json text eol=lf
+tests/NetSanj.Tests/fixtures/**/*.json text eol=lf

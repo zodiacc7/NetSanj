@@ -1,0 +1,43 @@
+{
+  "format": "netsanj.modem-profile-index",
+  "formatVersion": 1,
+  "comment": "فهرست رسمی پروفایل‌های مودم نت‌سنج — برنامه از همین پوشه در گیتهاب می‌خواند و با sha256 سلامت فایل را بررسی می‌کند.",
+  "profiles": [
+    {
+      "id": "generic",
+      "file": "Generic.json",
+      "profileVersion": "1.0.0",
+      "sha256": "adb4a84ea32dea227bb1345c8d95e1d74c9468c0c0d54869964fccd61d096847"
+    },
+    {
+      "id": "mci-ha6400",
+      "file": "HA6400.json",
+      "profileVersion": "1.1.0",
+      "sha256": "e7a7ff34d4e4d3be792d34309c89916d95d90bf89c3da728d8eab42f878cb232"
+    },
+    {
+      "id": "huawei-lte",
+      "file": "Huawei-Lte.json",
+      "profileVersion": "1.0.0",
+      "sha256": "8831804650833724537cba2a042fe31d29a1a3faac44ba21dd9c2f08cb107680"
+    },
+    {
+      "id": "mci-lt643",
+      "file": "LT643.json",
+      "profileVersion": "1.1.0",
+      "sha256": "0364f4dd420693cc4a3f15165cc04787d1ac3d722c4e57e24ba01c8ecab64882"
+    },
+    {
+      "id": "mikrotik-routeros-lte",
+      "file": "RouterOS-SSH.json",
+      "profileVersion": "0.2.0",
+      "sha256": "390c8477cd7b7e980f003fee40e28b2716818154d882424ea263502855fc1e2f"
+    },
+    {
+      "id": "zte-lte",
+      "file": "Zte-Lte.json",
+      "profileVersion": "1.0.0",
+      "sha256": "feec54aeb47d4323395b1b3be2676c367bd6b8970de9520e69f070e781307f53"
+    }
+  ]
+}

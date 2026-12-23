@@ -6,7 +6,7 @@
 
 - **نسخه:** `1.7.0.pre.1` — پایش مودم به‌صورت کلید اصلی + تنظیمات کامل ریبوت در رابط + پروب سوم بین‌الملل (بخش «نسخه ۱.۷.۰» پایین).
 - **ساخت:** `NetSanj/NetSanj.csproj` — `net8.0-windows` + WPF + WinForms (NotifyIcon) + فونت جاسازی‌شده. در این سندباکس .NET SDK نصب نیست؛ **کامپایل در CI ویندوز** انجام و تست می‌شود.
-- **CI:** `.github/workflows/ci.yml` → build WPF + اجرای `tests/NetSanj.Tests` روی `windows-latest` (آخرین اجرا: **سبز**، ۷۱ تست).
+- **CI:** `.github/workflows/ci.yml` → اعتبارسنجی پروفایل‌های NMP-1 (python/jsonschema) + build WPF + اجرای `tests/NetSanj.Tests` روی `windows-latest` (آخرین اجرا روی main: **سبز**، ۷۱ تست؛ شاخه‌ی NMP-1: ۸۵ تست).
 - **انتشار:** `.github/workflows/release.yml` → با تگ `vX.Y.Z` هر دو EXE (Portable/Light) + `SHA256SUMS.txt` در GitHub Releases.
 - **رابط گرافیکی روی ویندوز واقعی هنوز تست دستی نشده.**
 
@@ -287,6 +287,56 @@ WAN، دستگاه‌ها و مهم: `net_statistics` روی HA6400 هم هست 
   جعلی (سرور محلی با حالت‌های `success-text`/`forged` جدید).
 - **نسخه:** نمایش `1.7.0.pre.1` / NuGet `1.7.0-pre.1` / تگ انتشار `v1.7.0-pre.1`.
 
+## استاندارد NMP-1 — فاز ۱+۲ گزارش بازبینی اعمال شد (2026-12-23)
+
+کاربر گزارش بازبینی («گزارش فنی بازبینی و اصلاح استاندارد NMP-1») را پیوست و دستور داد اعمال شود +
+پروفایل‌ها در پوشه‌ی معینی در گیتهاب باشند تا برنامه به آن‌ها دسترسی داشته باشد. **انجام‌شده در شاخه:**
+
+- **Schema بازنویسی شد** (`docs/modem-profile/netsanj.modem-profile.schema.json`): ‏oneOf برای استخراج،
+  متریک‌های استاندارد (unit/direction/min-max/quality)، ‏formatVersion در برابر profileVersion،
+  ‏additionalProperties:false + فضای `x-`، قواعد فرمان خطرناک (confirm/verify/onIndeterminate).
+- **پوشه‌ی رسمی گیتهاب:** `profiles/modems/` — شش پروفایل معتبر (LT643/HA6400 بازنویسی‌شده v1.1.0،
+  Huawei-Lte/Zte-Lte/Generic جدید، RouterOS-SSH نمایشی) + `index.json` با sha256. برنامه از
+  `raw.githubusercontent.com/zodiacc7/NetSanj/main/profiles/modems/` می‌خواند (بعد از merge به main زنده می‌شود).
+- **کد جدید NetCore (بدون WPF):** `ModemProfile.cs` (مدل+پارس)، `ModemProfileValidator.cs` (اعتبارسنج
+  معناعی — خطا با پروفایل+مسیر+دلیل دوزبانه)، `VariableResolver.cs` (جایگذاری امن، بند ۳.۱)،
+  `ModemTargetPolicy.cs` (فقط مقصد خصوصی IPv4/IPv6 + پورت مجاز، بند ۳.۲)، `ModemProfileStore.cs`
+  (بارگذاری داخلی+کاربر با تقدم کاربر، دریافت از گیتهاب با sha256/اعتبارسنجی/ذخیره‌ی اتمیک).
+- **رابط:** برچسب‌های کمبوی نوع مودم داده‌محور از پروفایل‌ها + دکمه‌های «دریافت پروفایل‌ها از گیتهاب»/
+  «پوشه‌ی پروفایل‌ها» + خط وضعیت — **کد اجرایی فعلی پایش مودم دست‌نخورده** (الزام گزارش).
+- **تست/CI:** ‏۱۴ تست جدید (مجموع ۸۵) + شش نمونه‌ی نامعتبر در `tests/NetSanj.Tests/fixtures/invalid/` +
+  `tools/validate_profiles.py` در CI (خود Schema، پروفایل‌ها+sha256، رد نمونه‌های نامعتبر).
+- **مستندات:** `docs/modem-profile/REVIEW-RESPONSE.md` (نگاشت بند→اصلاح، تفکیک پیاده‌سازی‌شده/تعریف‌شده،
+  موارد باز) + README به‌روزشده + بخش ۱۰ سند (تصمیم‌های گرفته‌شده).
+- **انجام‌نشده (عمداً، طبق گزارش):** موتور اجرای پروفایل‌ها (فاز ۳)، مهاجرت LT643/HA6400 با معیار
+  برابری خروجی روی مودم واقعی (فاز ۴)، حمل‌های SSH/Telnet/SNMP/UPnP (فاز ۵).
+- **الزام گزارش: شاخه‌ی main بدون اجازه‌ی صریح merge نشود** — PR باز است، merge با دستور کاربر.
+
+## گزارش بازبینی دوم (new.txt) — فازهای ۱ تا ۴ اعمال شد (2026-12-23)
+
+کاربر گزارش دوم («گزارش فنی بازبینی تغییرات پروژه NetSanj» — new.txt) را برای اجرا فرستاد + سه برچسب
+جدید تنظیمات ریبوت خودکار را خواست + «هرموقع خواستی ورژن ریلیز کنی بگو» (قبل از هر ریلیز اطلاع/اجازه).
+**انجام‌شده (پاسخ کامل: `docs/modem-profile/REPORT2-RESPONSE.md`):**
+
+- **۳.۱:** ریبوت HA6400 — `MciStokMode {Required(None/HA6400), None, Unknown}`؛ LT643 با X-Stok، HA6400 بدون
+  X-Stok (سازوکار مستند خودش)، نامشخص → NotSent.
+- **۳.۳:** سنجش TCP پیش از ارسال → شکست «پیش از ارسال» = NotSent، پس از ارسال = Indeterminate.
+- **§4:** چرخه‌ی Gateway به‌تنهایی تأیید ریبوت نیست؛ تأیید = کاهش Uptime یا (چرخه‌ی Gateway + بازگشت اینترنت).
+- **۳.۴:** `Net.DnsResolvesAsync` + `IpPathOpenAsync` مستقل؛ دلیل جدید `IpPathAvailable`؛ DnsFailure فقط با
+  خرابی تأییدشده‌ی DNS.
+- **۳.۵:** CS0108 (WhenSpec.Equals → EqualsValue + JsonPropertyName("equals")) و CS8602 رفع شد — صفر هشدار.
+- **۳.۶:** RedactSecrets بدون آستانه‌ی طول + فهرست صریح حساس + رد همه‌ی نویسه‌های کنترلی Header؛
+  `auth.sensitiveVars` به مدل و Schema اضافه شد (اختیاری).
+- **۳.۷:** پورت پیش‌فرض ∈ AllowedPorts؛ منع بازتعریف متغیر استخراج‌شده و نام رزرو. **۳.۸:** TryParseIndex —
+  رد شناسه/فایل تکراری + پیام روشن نسخه‌ی ناشناخته. **۳.۲:** Loopback پیش‌فرض مسدود + `GuardedModemHttp`
+  (ConnectCallback ضد rebinding + اعتبارسنجی Redirect) — آماده برای موتور فاز بعد؛ مسیر قدیمی ریبوت هم
+  میزبان عمومی را رد می‌کند (§5.8).
+- **رابط (درخواست کاربر):** سه فیلد «مدت قطعی پیوسته قبل ریبوت(دقیقه):» / «حداکثر 1 ریبوت در هر (ساعت):» /
+  «حداکثر ریبوت در هر 24 ساعت(0 = بدون سقف):» — فیلد ۶ساعته حذف؛ سقف ۶ساعته‌ی موتور از ceil(6/N) مشتق
+  می‌شود (پیش‌فرض N=3 → همان ۲ در ۶ ساعت قبلی).
+- **CI سبز: ۹۷ تست، صفر هشدار.** نسخه همان 1.7.0-pre.1 (بدون هماهنگی تغییر نکند — بند ۸ گزارش)؛
+  **هیچ Release و هیچ Merge به main انجام نشده** — PR #13 باز؛ هر ریلیز فقط با اطلان/اجازه‌ی صریح کاربر.
+
 ## کارهای باز/احتمالی برای قدم بعد
 
 - [ ] **تست رابط روی ویندوز واقعی** و رفع ریزه‌کاری‌های ظاهری (اولین اولویت).
@@ -309,3 +359,21 @@ WAN، دستگاه‌ها و مهم: `net_statistics` روی HA6400 هم هست 
 - در سندباکس Linux، کامپایل C# ممکن نیست (`api.nuget.org` و `dotnetcli` بسته‌اند)؛ از پیمایش نحوی tree-sitter C# (`/tmp/tscheck`) برای چک سریع استفاده شد — منبعِ حقیقت همان CI است.
 - **دسترسی لاگ Actions در این سندباکس بسته است** (امضای blobهای Azure رد می‌شود). برای دیدن نتیجه‌ی تست از این راه‌ها استفاده کنید: کامنتِ خودکار روی PR (`actions/github-script`) یا آرتیفکت `test-results`. الگوی کار: CI را با commit "چاپ" کنید، نتیجه را از PR بخوانید.
 - `git remote` به‌صورت موقت به `https://x-access-token:<token>@github.com/...` تنظیم شد تا `fetch` کار کند؛ توکن در `.git/config` است (از اسنپ‌شات مستثنی).
+
+
+## به‌روزرسانی ۲۰۲۶-۱۲-۲۳ — گزارش سوم (new-2.txt) + نسخه‌ی 2.0.0.pre.1
+- ایراد ۱: تصمیم ریبوت MCI فقط از روی مدل واقعی systeminfo.cgi (product_model)؛ نبودِ X-Stok هرگز HA6400 حساب نمی‌شود؛ EG3013→LT643 با X-Stok، HA6400→بدون X-Stok، ناشناخته/تشخیص‌نشده→NotSent.
+- ایراد ۲: ModemHttpTransport.cs (جدید) — همه‌ی HTTP واقعی مودم (MCI + ProbePage/GetJson) یکپارچه: بدون پروکسی، بدون Redirect خودکار، Redirect فقط هم‌مorigine حداکثر ۳ بار، TLS خودامضا فقط در این لایه، کوکی در ظرف نشست.
+- ایراد ۳: SendAsync خطای HttpRequestError برمی‌گرداند؛ ClassifySendFailure: اتصال/نام/TLS=NotSent، قطع حین پاسخ/تایم‌اوت=Indeterminate؛ موفقیت فقط 2xx؛ 3xx هرگز Succeeded نیست؛ بدون ارسال کورکورانه‌ی تکراری.
+- نسخه به دستور کاربر: 2.0.0.pre.1 (csproj / Lang.AppVersion / release.yml). هنوز هیچ Release/tag ای ساخته نشده — منتظر اجازه‌ی صریح کاربر.
+- CI run 51411180242 موفق: ۱۰۳ تست، ۰ شکست، ۰ هشدار کامپایلر. کامیت‌ها: 379ee02, 230e146, 94b760c.
+- پاسخ کامل: docs/modem-profile/REPORT3-RESPONSE.md. NMP-1 همچنان فقط زیرساخت — مهاجرت نشده. Factory Reset ممنوع و ارسال نمی‌شود.
+
+
+## به‌روزرسانی ۲۰۲۶-۱۲-۲۳ — گزارش چهارم (new-3.txt): امنیت لایه‌ی HTTP مودم
+- سیاست مقصد «در خود لایه‌ی ModemHttpTransport» (ConnectCallback): فقط خصوصی/لینک‌لوکال + نام محلی؛ همه‌ی IPهای DNS مجاز؛ اتصال به همان IP تأییدشده (ضد rebinding) — حتی اگر فراخوان اعتبارسنجی نکند.
+- TLS خودامضا فقط وقتی مقصد «نشانی IP» خصوصی/لینک‌لوکال باشد؛ نام میزبان/مقصد عمومی فقط گواهی معتبر.
+- ProbePageAsync: اعتبارسنجی پیش از ساخت درخواست؛ Basic Authorization فقط برای مقصد تأییدشده؛ LocalNet.Mci.SendAsync: اعتبارسنجی هر پرش؛ PolicyBlocked → NotSent.
+- ۶ تست امنیتی جدید (مقصد عمومی، rebinding، نگهبان اتصال، Basic auth روی Redirect، TLS محلی، ریبوت IP عمومی) — CI run 51420006814 موفق: ۱۰۹ تست، ۰ شکست، ۰ هشدار.
+- عقب‌ماندگی شاخه از main رفع شد (ادغام a13d738 در c2f9ae7)؛ ۰ کامیت عقب، ۱۸ جلو؛ PR #13 باز/قابل‌ادغام؛ بدون Merge و بدون Release — تصمیم با کاربر. پاسخ: docs/modem-profile/REPORT4-RESPONSE.md.
+- نکته‌ی فنی: کلون ورک‌اسپیس shallow بود (shallow roots: 16dc6a6, a13d738) و اشاره‌گر شاخه یک‌بار به 16dc6a6 برگشته بود — با git reset --mixed به origin/arena/2b5305c9-netsanj و git fetch --unshallow بازیابی شد.

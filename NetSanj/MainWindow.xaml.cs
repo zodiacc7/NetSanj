@@ -223,6 +223,8 @@ public partial class MainWindow : Window
         LocalCheck.Content = Lang.ModemMonitorEnableLbl;
         LblModemType.Text = Lang.ModemTypeLbl;
         ModemTypeHint.Text = Lang.ModemTypeHint;
+        BtnProfilesUpdate.Content = Lang.ProfilesUpdateBtn;
+        BtnProfilesOpen.Content = Lang.ProfilesOpenBtn;
         PopulateModemTypes();
         UpdateModemUiState();
         LblGatewayOverride.Text = Lang.GatewayOverrideLbl;
@@ -242,7 +244,6 @@ public partial class MainWindow : Window
         LblAutoRebootSection.Text = Lang.AutoRebootSection;
         AutoRebootCheck.Content = Lang.AutoRebootEnableLbl;
         LblAutoRebootMinutes.Text = Lang.AutoRebootMinutesLbl;
-        LblAutoRebootMax.Text = Lang.AutoRebootMaxLbl;
         LblAutoRebootGap.Text = Lang.AutoRebootGapLbl;
         LblAutoRebootDaily.Text = Lang.AutoRebootDailyLbl;
         AutoRebootDryRunCheck.Content = Lang.AutoRebootDryRunLbl;
@@ -303,7 +304,6 @@ public partial class MainWindow : Window
         SignalPathBox.Text = _settings.ModemSignalPath;
         AutoRebootCheck.IsChecked = _settings.AutoRebootEnabled;
         AutoRebootMinutesBox.Text = _settings.AutoRebootOutageMinutes.ToString();
-        AutoRebootMaxBox.Text = _settings.AutoRebootMaxPerWindow.ToString();
         AutoRebootGapBox.Text = _settings.AutoRebootMinGapHours.ToString();
         AutoRebootDailyBox.Text = _settings.AutoRebootDailyMax.ToString();
         AutoRebootDryRunCheck.IsChecked = _settings.AutoRebootDryRun;
@@ -356,8 +356,6 @@ public partial class MainWindow : Window
         _settings.AutoRebootEnabled = AutoRebootCheck.IsChecked == true;
         _settings.AutoRebootOutageMinutes = int.TryParse(AutoRebootMinutesBox.Text.Trim(), out int rebootMinutes) ? Math.Clamp(rebootMinutes, 1, 60) : 5;
         AutoRebootMinutesBox.Text = _settings.AutoRebootOutageMinutes.ToString();
-        _settings.AutoRebootMaxPerWindow = int.TryParse(AutoRebootMaxBox.Text.Trim(), out int rebootMax) ? Math.Clamp(rebootMax, 1, 5) : 2;
-        AutoRebootMaxBox.Text = _settings.AutoRebootMaxPerWindow.ToString();
         _settings.AutoRebootMinGapHours = int.TryParse(AutoRebootGapBox.Text.Trim(), out int rebootGap) ? Math.Clamp(rebootGap, 1, 24) : 3;
         AutoRebootGapBox.Text = _settings.AutoRebootMinGapHours.ToString();
         _settings.AutoRebootDailyMax = int.TryParse(AutoRebootDailyBox.Text.Trim(), out int rebootDaily) ? Math.Clamp(rebootDaily, 0, 10) : 0;
@@ -593,6 +591,7 @@ public partial class MainWindow : Window
         string block = Lang.RebootBlockText(st.LastBlock);
         if (block.Length > 0 &&
             st.LastBlock is RebootBlockReason.PendingVerification or RebootBlockReason.DnsOnlyFailure
+                or RebootBlockReason.IpPathAvailable
                 or RebootBlockReason.RateLimited or RebootBlockReason.CooldownActive
                 or RebootBlockReason.DailyLimitReached or RebootBlockReason.DryRun
                 or RebootBlockReason.BelowThreshold or RebootBlockReason.MissingCredentials
@@ -615,20 +614,81 @@ public partial class MainWindow : Window
     /// <summary>گزینه‌های نوع مودم — برچسب‌ها دوزبانه‌اند و با تغییر زبان دوباره ساخته می‌شوند</summary>
     private void PopulateModemTypes()
     {
-        string current = _settings.ModemType ?? "";
+        string current = (_settings.ModemType ?? "").Trim();
+        ModemProfileStore.Reload();
         ModemTypeBox.Items.Clear();
         void Add(string tag, string label) =>
             ModemTypeBox.Items.Add(new ComboBoxItem { Content = label, Tag = tag });
+        // برچسب هر نوع از پروفایل مربوط خوانده می‌شود (داده‌محور — استاندارد NMP-1)؛ اگر پروفایل
+        // در دسترس نباشد متن ثابت قبلی به کار می‌رود. «برچسب‌های اجرایی» همان‌های قبلی می‌مانند
+        // تا موتور فعلی پایش مودم بدون تغییر کار کند (مهاجرت کامل = فاز بعدی، پس از تست واقعی).
+        string LabelOf(string profileId, string fallback)
+        {
+            string l = ModemProfileStore.Get(profileId)?.LabelText(Lang.IsFa) ?? "";
+            return l.Length > 0 ? l : fallback;
+        }
         Add("", Lang.ModemTypeNone);
         Add("auto", Lang.ModemTypeAuto);
-        Add("mci-lt643", Lang.ModemTypeLt643);
-        Add("mci-ha6400", Lang.ModemTypeHa6400);
-        Add("huawei", Lang.ModemTypeHuawei);
-        Add("zte", Lang.ModemTypeZte);
-        Add("generic", Lang.ModemTypeGeneric);
+        Add("mci-lt643", LabelOf("mci-lt643", Lang.ModemTypeLt643));
+        Add("mci-ha6400", LabelOf("mci-ha6400", Lang.ModemTypeHa6400));
+        Add("huawei", LabelOf("huawei-lte", Lang.ModemTypeHuawei));
+        Add("zte", LabelOf("zte-lte", Lang.ModemTypeZte));
+        Add("generic", LabelOf("generic", Lang.ModemTypeGeneric));
         ModemTypeBox.SelectedIndex = 1; // auto — پیش‌فرضِ ایمن برای مقادیر ناشناخته
         foreach (ComboBoxItem it in ModemTypeBox.Items)
             if ((it.Tag?.ToString() ?? "") == current) { ModemTypeBox.SelectedItem = it; break; }
+        UpdateProfilesStatusText();
+    }
+
+    /// <summary>وضعیت بارگذاری پروفایل‌ها (استاندارد NMP-1) — تعداد + خطاهای احتمالی</summary>
+    private void UpdateProfilesStatusText()
+    {
+        try
+        {
+            ProfilesStatus.Text = Lang.ProfilesStatusText(
+                ModemProfileStore.Profiles.Count, ModemProfileStore.LoadErrors.Count);
+        }
+        catch { }
+    }
+
+    /// <summary>دریافت پروفایل‌ها از پوشه‌ی رسمی گیتهاب — ناموفق بودن یعنی پروفایل‌های فعلی می‌مانند</summary>
+    private async void BtnProfilesUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        string keep = SelectedModemTypeTag();
+        BtnProfilesUpdate.IsEnabled = false;
+        ProfilesStatus.Text = Lang.ProfilesUpdating;
+        try
+        {
+            var res = await System.Threading.Tasks.Task.Run(() =>
+                ModemProfileStore.UpdateFromGitHubAsync(_settings)).ConfigureAwait(true);
+            PopulateModemTypes(); // برچسب‌ها/پروفایل‌های تازه + حفظ انتخاب
+            foreach (ComboBoxItem it in ModemTypeBox.Items)
+                if ((it.Tag?.ToString() ?? "") == keep) { ModemTypeBox.SelectedItem = it; break; }
+            string msg = Lang.IsFa ? res.MessageFa : res.MessageEn;
+            ProfilesStatus.Text = msg + " — " +
+                Lang.ProfilesStatusText(ModemProfileStore.Profiles.Count, ModemProfileStore.LoadErrors.Count);
+        }
+        catch
+        {
+            ProfilesStatus.Text = Lang.IsFa
+                ? "دریافت از گیتهاب ممکن نشد — پروفایل‌های فعلی دست‌نخورده ماندند"
+                : "Could not fetch from GitHub — existing profiles were kept unchanged";
+        }
+        finally { BtnProfilesUpdate.IsEnabled = true; }
+    }
+
+    private void BtnProfilesOpen_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Directory.CreateDirectory(ModemProfileStore.UserDir);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = ModemProfileStore.UserDir,
+                UseShellExecute = true
+            });
+        }
+        catch { }
     }
 
     private string SelectedModemTypeTag() =>

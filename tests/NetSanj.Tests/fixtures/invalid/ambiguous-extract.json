@@ -1,0 +1,26 @@
+{
+  "format": "netsanj.modem-profile",
+  "formatVersion": 1,
+  "id": "bad-ambiguous-extract",
+  "profileVersion": "1.0.0",
+  "label": { "fa": "نمونه‌ی نامعتبر — استخراج مبهم", "en": "Invalid sample — ambiguous extract" },
+  "technology": "lte",
+  "connection": { "transport": "http", "style": "huawei-xml", "defaultHosts": ["192.168.8.1"], "defaultPort": 80 },
+  "auth": {
+    "method": "token-header",
+    "login": {
+      "totalTimeoutMs": 5000,
+      "steps": [
+        {
+          "id": "tokens",
+          "request": { "method": "GET", "path": "/api/webserver/SesTokInfo" },
+          "extract": {
+            "sesInfo": { "from": "body", "xmlTag": "SesInfo", "jsonPath": "$.SesInfo" }
+          }
+        }
+      ]
+    }
+  },
+  "capabilities": { "signal": false, "usage": false, "devices": false, "wan": false, "uptime": false, "reboot": false },
+  "commands": {}
+}

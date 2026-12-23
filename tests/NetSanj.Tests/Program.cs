@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using NetSanj;
 
@@ -98,15 +101,33 @@ internal static class Program
         await Test("Reboot: پاسخ HTTP ناموفق → Rejected", RebootSendError);
         await Test("Reboot: صفحه‌ی ورود به‌جای پاسخ → نشست منقضی، Rejected", RebootSendLoginPage);
         await Test("Reboot: هرگز RestoreDefault فرستاده نمی‌شود", RebootNeverFactoryReset);
+        await Test("Reboot: HA6400 شناسایی‌شده بدون X-Stok — ریبوت با سازوکار مستند خودش (ایراد ۱)", RebootHa6400WithoutStokOk);
+        await Test("Reboot: ورود موفق بدون X-Stok با مدل ناشناخته → HA6400 تفسیر نمی‌شود؛ ارسال نمی‌شود (ایراد ۱)", RebootUnknownModelNotSent);
+        await Test("Reboot: LT640 با X-Stok → ارسال با X-Stok (ایراد ۱)", RebootLt643WithStokOk);
+        await Test("Reboot: LT643 بدون X-Stok (خطای دریافت توکن) → ارسال نمی‌شود (ایراد ۱)", RebootStokMechanismUnknownNotSent);
+        await Test("Reboot: خرابی systeminfo → مدل شناسایی نشد → ارسال نمی‌شود (ایراد ۱)", RebootModelDetectFailedNotSent);
+        await Test("Reboot: قطع ارتباط «پیش از ارسال» → NotSent نه نامشخص (۳.۳)", RebootPreSendDropNotSent);
+        await Test("Reboot: میزبان عمومی/نامعتبر → ارسال نمی‌شود (§5.8)", RebootPublicHostBlocked);
+        await Test("Reboot: Redirect غیرهم‌مبدأ → موفق حساب نمی‌شود و دنبال هم نمی‌شود (ایراد ۲)", RebootCrossOriginRedirectNotSucceeded);
+        await Test("Reboot: Redirect هم‌مبدأ دنبال می‌شود (ایراد ۲)", RebootSameOriginRedirectFollowed);
+        await Test("Classify: طبقه‌بندی مدل و خطای ارسال — واحدهای خالص (ایراد ۱ و ۳)", ModelAndSendFailureClassification);
+        await Test("Security: مقصد عمومی (URL/IP) پیش از هر درخواستی رد می‌شود (بند ۴.۷)", TransportRejectsPublicUrlAndIp);
+        await Test("Security: DNS Rebinding — حل‌شدن به IP عمومی رد می‌شود (بند ۴.۷)", TransportDnsRebindingRejected);
+        await Test("Security: نگهبان اتصالِ خودِ لایه، مقصد عمومی را پیش از شبکه می‌بندد (بند ۴.۴)", TransportConnectGuardBlocksPublicTarget);
+        await Test("Security: Basic Authorization با Redirect به مبدأ دیگر نمی‌رود (بند ۴.۶)", ProbeBasicAuthNotForwardedOnRedirect);
+        await Test("Security: گواهی خودامضا فقط برای IP خصوصی محلی (بند ۴.۵)", TlsSelfSignedOnlyForLocalIpTarget);
+        await Test("Security: ریبوت با IP/دامنه‌ی عمومی → ارسال نمی‌شود + PolicyBlocked=NotSent (بند ۴.۷)", RebootPublicIpLiteralBlocked);
         await Test("Reboot: ورود ناموفق → NotSent و شمرده نمی‌شود", RebootLoginFailureNotSent);
         await Test("Policy: نتیجه‌ی نامشخص ارسال مجدد را مسدود می‌کند (بحرانی)", PolicyIndeterminateBlocksResend);
-        await Test("Policy: قطع و بازگشت Gateway ریبوت را تأیید می‌کند", PolicyGatewayDropConfirms);
+        await Test("Policy: چرخه‌ی Gateway به‌تنهایی تأیید قطعی نیست (§4)", PolicyGatewayCycleAloneNotEnough);
+        await Test("Policy: چرخه‌ی Gateway + بازگشت اینترنت = دو نشانه‌ی مستقل → تأیید (§4)", PolicyGatewayCyclePlusRecoveryConfirms);
         await Test("Policy: کاهش Uptime مودم ریبوت را تأیید می‌کند", PolicyUptimeDropConfirms);
         await Test("Policy: بازگشت اینترنت در Pending → Recovered", PolicyRecoveryResolves);
         await Test("Policy: انقضای پنجره‌ی تأیید → Unknown و باز هم ارسال نمی‌شود", PolicyPendingExpiry);
         await Test("Policy: سقف ۲ ریبوت در ۶ ساعت و فاصله‌ی ۳ ساعته", PolicyRateLimits);
         await Test("Policy: تاریخچه و Pending از Restart برنامه حفظ می‌شوند", PolicyPersistAcrossRestart);
-        await Test("Policy: خرابی DNS ریبوت نمی‌کند", PolicyDnsFailureBlocks);
+        await Test("Policy: خرابی تأییدشده‌ی DNS ریبوت نمی‌کند (۳.۴)", PolicyDnsFailureBlocks);
+        await Test("Policy: مسیر IP باز + DNS سالم → IpPathAvailable، نه خرابی DNS (۳.۴)", PolicyIpPathAvailableNoReboot);
         await Test("Policy: قطعی کوتاه‌تر از آستانه → BelowThreshold و با بازگشت صفر می‌شود", PolicyThreshold);
         await Test("Policy: Gateway در دسترس نیست → ریبوت نمی‌شود", PolicyGatewayDownBlocks);
         await Test("Policy: مودم آماده/اطلاعات ورود نیست → ریبوت نمی‌شود", PolicyModemNotReadyBlocks);
@@ -119,6 +140,25 @@ internal static class Program
         await Test("Policy: سقف روزانه‌ی ریبوت (MaxPerDay) و ۰ = بدون سقف", PolicyDailyCap);
         await Test("Policy: حالت آزمایشی (Dry Run) هرگز Allow نمی‌شود", PolicyDryRun);
         await Test("Intl: راستی‌آزمایی سخت‌گیرانه — پاسخ جعلی فایروال رد می‌شود", HttpProbeStrictVerification);
+        await Test("Profiles: همه‌ی پروفایل‌های رسمی مخزن معتبرند (NMP-1)", ShippedProfilesValid);
+        await Test("Profiles: فهرست index.json و sha256 فایل‌ها درست است", ProfileIndexAndHashes);
+        await Test("Validator: هر شش نمونه‌ی نامعتبر رد می‌شوند (بند ۸ گزارش)", InvalidFixturesRejected);
+        await Test("Validator: نسخه‌ی قالب ناشناخته رد می‌شود", UnknownFormatVersionRejected);
+        await Test("Validator: فرمان خطرناک بدون سیاست/تأیید رد می‌شود", DangerousCommandNeedsPolicy);
+        await Test("Validator: متریک ناسازگار (جهت/بازه/نام ناشناخته) رد می‌شود", MetricValidationRules);
+        await Test("Validator: متغیر تعریف‌نشده، retry بی‌سقف و چرخه‌ی then رد می‌شوند", LoginVariableAndCycleChecks);
+        await Test("Resolver: رمزگذاری زمینه‌ای و جلوگیری از تزریق (بند ۳.۱)", VariableResolverSecurity);
+        await Test("TargetPolicy: مقصد خصوصی/عمومی، IPv4/IPv6 و پورت‌ها (بند ۳.۲)", TargetPolicyRules);
+        await Test("GuardedHttp: loopback پیش‌فرض مسدود و فقط با opt-in باز می‌شود (۳.۲)", GuardedHttpLoopbackPolicy);
+        await Test("GuardedHttp: Redirect به مقصد عمومی و مقصد عمومیِ اولیه رد می‌شوند (۳.۲)", GuardedHttpRedirectAndPublicBlocked);
+        await Test("Resolver: حذف راز کوتاه، فهرست صریح حساس و نویسه‌ی کنترلی هدر (۳.۶)", ResolverRedactionAndControlChars);
+        await Test("Validator: پورت خارج از فهرست مجاز، بازتعریف استخراج و نام رزرو (۳.۷)", ValidatorPortAndExtractRules);
+        await Test("Store: شناسه/فایل تکراری در فهرست رد و نسخه‌ی ناشناخته با پیام روشن (۳.۸)", StoreIndexDuplicatesAndVersionMessage);
+        await Test("Store: بارگذاری + تقدم پوشه‌ی کاربر + گزارش فایل خراب", StoreReloadAndUserOverride);
+        await Test("Store: پارس فهرست و انتخاب پروفایل‌های نیازمند به‌روزرسانی", StoreIndexParseAndDiff);
+        await Test("Store: نگاشت نوع‌های قدیمی به شناسه‌ی پروفایل", StoreLegacyTypeNormalization);
+        await Test("Store: به‌روزرسانی از سرور محلی — ذخیره‌ی سالم و رد فایل خراب", StoreUpdateFromLocalServer);
+        await Test("Store: مقصد در دسترس نیست → پیام روشن، بدون استثنا", StoreUpdateUnreachableGraceful);
 
         Console.WriteLine("──────────────────────────────────────────────");
         TestKit.WriteReport(_report);
@@ -1283,11 +1323,11 @@ internal static class Program
     /// </summary>
     // ───────────── ریبوت خودکار: فرمان به مودم شبیه‌سازی‌شده ─────────────
 
-    private enum SimRebootMode { Ok, Error500, Login, Drop }
+    private enum SimRebootMode { Ok, Error500, Login, Drop, RedirectSame, RedirectCross }
 
     private static async Task RebootSendOk()
     {
-        await using var sim = new MciSimServer { HasSessionStok = true };
+        await using var sim = new MciSimServer { HasSessionStok = true, ModelName = "EG3013TW" };
         LocalNet.ResetMci();
         try
         {
@@ -1303,7 +1343,7 @@ internal static class Program
 
     private static async Task RebootSendDrop()
     {
-        await using var sim = new MciSimServer { HasSessionStok = true, RebootMode = SimRebootMode.Drop };
+        await using var sim = new MciSimServer { HasSessionStok = true, ModelName = "EG3013TW", RebootMode = SimRebootMode.Drop };
         LocalNet.ResetMci();
         try
         {
@@ -1317,7 +1357,7 @@ internal static class Program
 
     private static async Task RebootSendError()
     {
-        await using var sim = new MciSimServer { HasSessionStok = true, RebootMode = SimRebootMode.Error500 };
+        await using var sim = new MciSimServer { HasSessionStok = true, ModelName = "EG3013TW", RebootMode = SimRebootMode.Error500 };
         LocalNet.ResetMci();
         try
         {
@@ -1330,7 +1370,7 @@ internal static class Program
 
     private static async Task RebootSendLoginPage()
     {
-        await using var sim = new MciSimServer { HasSessionStok = true, RebootMode = SimRebootMode.Login };
+        await using var sim = new MciSimServer { HasSessionStok = true, ModelName = "EG3013TW", RebootMode = SimRebootMode.Login };
         LocalNet.ResetMci();
         try
         {
@@ -1343,7 +1383,7 @@ internal static class Program
 
     private static async Task RebootNeverFactoryReset()
     {
-        await using var sim = new MciSimServer { HasSessionStok = true };
+        await using var sim = new MciSimServer { HasSessionStok = true, ModelName = "EG3013TW" };
         LocalNet.ResetMci();
         try
         {
@@ -1361,7 +1401,7 @@ internal static class Program
 
     private static async Task RebootLoginFailureNotSent()
     {
-        await using var sim = new MciSimServer { HasSessionStok = true, WrongPassword = true };
+        await using var sim = new MciSimServer { HasSessionStok = true, ModelName = "EG3013TW", WrongPassword = true };
         LocalNet.ResetMci();
         try
         {
@@ -1371,6 +1411,375 @@ internal static class Program
             Assert(sim.RebootCommands == 0, "no reboot command must reach the modem; got " + sim.RebootCommands);
         }
         finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task RebootHa6400WithoutStokOk()
+    {
+        // ایراد ۱: HA6400 «شناسایی‌شده» از systeminfo (product_model=HA6400) — ریبوت بدون X-Stok ارسال می‌شود
+        await using var sim = new MciSimServer { HasSessionStok = false, ModelName = "HA6400" };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.Succeeded,
+                "HA6400 identified via systeminfo must accept reboot without X-Stok; got " + outcome + " (" + note + ")");
+            Assert(note.Contains("HA6400"), "note must name the identified model: " + note);
+            Assert(sim.RebootCommands == 1, "exactly one reboot command expected; got " + sim.RebootCommands);
+            lock (sim.Log)
+            {
+                Assert(sim.Log.Any(l => l.Contains("systeminfo.cgi")), "model must be read from systeminfo.cgi");
+                Assert(sim.Log.Any(l => l.Contains("systemreboot.cgi") && l.Contains("Command=Reset")),
+                    "reboot body must be Command=Reset");
+                Assert(sim.Log.Any(l => l.Contains("xstok=False")), "reboot for HA6400 family must NOT carry X-Stok");
+                Assert(sim.Log.All(l => !l.Contains("RestoreDefault")), "factory reset must NEVER be sent");
+            }
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task RebootUnknownModelNotSent()
+    {
+        // ایراد ۱ گزارش جدید — سناریوی اصلی گزارش: ورود موفق بدون X-Stok نباید HA6400 تفسیر شود؛
+        // مدل ناشناخته ⇒ هیچ فرمان خطرناکی ارسال نمی‌شود
+        await using var sim = new MciSimServer { HasSessionStok = false, ModelName = "XYZ999" };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.NotSent,
+                "unknown model must NEVER get a reboot command; got " + outcome + " (" + note + ")");
+            Assert(note.Contains("شناخته‌شده نیست"), "note must say the model is unknown: " + note);
+            Assert(sim.RebootCommands == 0, "no reboot command must reach an unknown model; got " + sim.RebootCommands);
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task RebootLt643WithStokOk()
+    {
+        // ایراد ۱: LT643 (مدل EG3013TW) شناسایی شد و X-Stok دارد → ریبوت با X-Stok ارسال می‌شود
+        await using var sim = new MciSimServer { HasSessionStok = true, ModelName = "EG3013TW" };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.Succeeded,
+                "LT643 with X-Stok must succeed; got " + outcome + " (" + note + ")");
+            Assert(note.Contains("EG3013TW"), "note must name the identified model: " + note);
+            lock (sim.Log)
+                Assert(sim.Log.Any(l => l.Contains("xstok=True")), "LT643 reboot must carry X-Stok");
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task RebootStokMechanismUnknownNotSent()
+    {
+        // ایراد ۱: مدل LT640 (EG3013TW) شناسایی شد اما X-Stok دریافت نشد (خطای ارتباطی) →
+        // طبق سازوکار مستند LT643، بدون X-Stok هیچ فرمانی ارسال نمی‌شود
+        await using var sim = new MciSimServer { HasSessionStok = true, FailSessinStok = true, ModelName = "EG3013TW" };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.NotSent,
+                "LT643 without X-Stok must never send; got " + outcome + " (" + note + ")");
+            Assert(note.Contains("X-Stok"), "note must explain the missing X-Stok: " + note);
+            Assert(sim.RebootCommands == 0, "no reboot command must reach the modem; got " + sim.RebootCommands);
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task RebootModelDetectFailedNotSent()
+    {
+        // ایراد ۱: systeminfo.cgi صفحه‌ی ورود داد → مدل شناسایی نشد → هیچ فرمانی ارسال نمی‌شود
+        await using var sim = new MciSimServer { HasSessionStok = true, FailSysInfo = true };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.NotSent,
+                "failed model detection must never send; got " + outcome + " (" + note + ")");
+            Assert(note.Contains("شناسایی نشد"), "note must say detection failed: " + note);
+            Assert(sim.RebootCommands == 0, "no reboot command may be sent when the model is unknown");
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task RebootPreSendDropNotSent()
+    {
+        // گزارش ۳.۳: اگر اتصال TCP «پیش از ارسال فرمان» برقرار نشود، نتیجه NotSent است نه Indeterminate
+        await using var sim = new MciSimServer { HasSessionStok = true, ModelName = "EG3013TW", StopListenerAfterSysInfo = true };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.NotSent,
+                "connection refused before send must be NotSent, not Indeterminate; got " + outcome + " (" + note + ")");
+            Assert(note.Contains("پیش از ارسال"), "note must say the command was not sent: " + note);
+            Assert(sim.RebootCommands == 0, "no reboot command must reach the modem; got " + sim.RebootCommands);
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task RebootPublicHostBlocked()
+    {
+        // §5.8: هیچ درخواست شبکه‌ای نباید سیاست مقصد را دور بزند — میزبان عمومی بدون هیچ اتصالی رد می‌شود
+        var (o1, n1) = await LocalNet.RebootMciAsync("example.com", 80, "admin", "pass", 2000, false);
+        Assert(o1 == RebootOutcome.NotSent && n1.Contains("مجاز نیست"), "public host must be NotSent: " + o1 + " / " + n1);
+        var (o2, n2) = await LocalNet.RebootMciAsync("8.8.8.8", 80, "admin", "pass", 2000, false);
+        Assert(o2 == RebootOutcome.NotSent, "public IP must be NotSent: " + o2);
+        var (o3, n3) = await LocalNet.RebootMciAsync("evil\r\nhost", 80, "admin", "pass", 2000, false);
+        Assert(o3 == RebootOutcome.NotSent, "CR/LF host must be NotSent: " + o3);
+    }
+
+    private static async Task RebootCrossOriginRedirectNotSucceeded()
+    {
+        // ایراد ۲: Redirect به مبدأ دیگر هرگز دنبال نمی‌شود (حفاظت X-Stok/کوکی) و «موفق» هم حساب نمی‌شود
+        await using var sim = new MciSimServer { HasSessionStok = true, ModelName = "EG3013TW", RebootMode = SimRebootMode.RedirectCross };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.Rejected,
+                "cross-origin redirect must be Rejected, not Succeeded; got " + outcome + " (" + note + ")");
+            Assert(note.Contains("Redirect"), "note must mention the redirect: " + note);
+            Assert(sim.RebootCommands == 1, "the command itself was received once — but never followed elsewhere");
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task RebootSameOriginRedirectFollowed()
+    {
+        // ایراد ۲: Redirect هم‌مبدأ مثل مرورگر دنبال می‌شود و به پاسخ نهایی می‌رسد
+        await using var sim = new MciSimServer { HasSessionStok = true, ModelName = "EG3013TW", RebootMode = SimRebootMode.RedirectSame };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.Succeeded,
+                "same-origin redirect must be followed to the final 200; got " + outcome + " (" + note + ")");
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static Task ModelAndSendFailureClassification()
+    {
+        // ایراد ۱: طبقه‌بندی مدل — فقط مدل‌های مستند؛ ناشناخته = هیچ فرمانی
+        Assert(LocalNet.ClassifyMciModel("EG3013TW") == LocalNet.MciModelFamily.Lt643, "EG3013TW → LT643 family");
+        Assert(LocalNet.ClassifyMciModel("ha6400") == LocalNet.MciModelFamily.Ha6400, "HA6400 (case-insensitive) → HA6400 family");
+        Assert(LocalNet.ClassifyMciModel("XYZ999") == LocalNet.MciModelFamily.Unknown, "unknown model → Unknown");
+        Assert(LocalNet.ClassifyMciModel("") == LocalNet.MciModelFamily.Unknown, "empty model → Unknown");
+        Assert(LocalNet.ClassifyMciModel(null) == LocalNet.MciModelFamily.Unknown, "null model → Unknown");
+
+        // ایراد ۳: طبقه‌بندی خطای ارسال — اتصال/نام/TLS = ارسال‌نشده؛ بقیه = نامشخص
+        Assert(LocalNet.ClassifySendFailure("ConnectionError") == RebootOutcome.NotSent, "connection error → NotSent");
+        Assert(LocalNet.ClassifySendFailure("NameResolutionError") == RebootOutcome.NotSent, "DNS error → NotSent");
+        Assert(LocalNet.ClassifySendFailure("SecureConnectionError") == RebootOutcome.NotSent, "TLS handshake error → NotSent");
+        Assert(LocalNet.ClassifySendFailure("ResponseEnded") == RebootOutcome.Indeterminate, "response cut after send → Indeterminate");
+        Assert(LocalNet.ClassifySendFailure("تایم‌اوت") == RebootOutcome.Indeterminate, "timeout → Indeterminate");
+        Assert(LocalNet.ClassifySendFailure("HttpRequestException") == RebootOutcome.Indeterminate, "unknown error → safe side: Indeterminate");
+        Assert(LocalNet.ClassifySendFailure("") == RebootOutcome.Indeterminate, "empty error → Indeterminate");
+        return Task.CompletedTask;
+    }
+
+    private static async Task TransportRejectsPublicUrlAndIp()
+    {
+        // بند ۴.۷: URL عمومی و IP عمومی باید «پیش از ساخت درخواست» رد شوند — هیچ اتصالی برقرار نمی‌شود
+        var r1 = await LocalNet.ProbePageAsync("", 0, 1200, default, "http://example.com/");
+        Assert(!r1.ok, "public URL must be rejected; got ok");
+        Assert(r1.err.Contains("مجاز نیست"), "policy reason expected: " + r1.err);
+        var r2 = await LocalNet.ProbePageAsync("", 0, 1200, default, "http://8.8.8.8/");
+        Assert(!r2.ok, "public IP literal must be rejected; got ok");
+        Assert(r2.err.Contains("مجاز نیست"), "policy reason expected: " + r2.err);
+        // طرح غیر HTTP (ftp) حتی برای میزبان خصوصی رد می‌شود
+        var v = await ModemHttpTransport.ValidateTargetAsync(new Uri("ftp://192.168.1.1/"), true);
+        Assert(!v.ok && v.reason.Contains("پروتکل"), "non-http scheme must be rejected: " + v.reason);
+        // میزبان خصوصیِ معتبر هنوز پذیرفته می‌شود — سیاست بیش از حد سخت نشده
+        var okv = await ModemHttpTransport.ValidateTargetAsync(new Uri("http://192.168.1.1/"), true);
+        Assert(okv.ok, "private host must still be allowed: " + okv.reason);
+    }
+
+    private static async Task TransportDnsRebindingRejected()
+    {
+        // بند ۴.۷: اگر DNS برای نام محلیِ مجاز، IP عمومی برگرداند (rebinding) → رد
+        var saved = ModemHttpTransport.DnsResolver;
+        try
+        {
+            ModemHttpTransport.DnsResolver = (_, _) => Task.FromResult(new[] { System.Net.IPAddress.Parse("8.8.8.8") });
+            var bad = await ModemHttpTransport.ValidateTargetAsync(new Uri("http://evilmodem/"), true);
+            Assert(!bad.ok && bad.reason.Contains("rebinding"), "DNS resolving to a public IP must be rejected: " + bad.reason);
+            // پاسخ ترکیبی (یک خصوصی + یک عمومی) هم باید رد شود
+            ModemHttpTransport.DnsResolver = (_, _) => Task.FromResult(new[]
+                { System.Net.IPAddress.Parse("192.168.1.50"), System.Net.IPAddress.Parse("8.8.8.8") });
+            var mixed = await ModemHttpTransport.ValidateTargetAsync(new Uri("http://evilmodem/"), true);
+            Assert(!mixed.ok, "mixed public+private DNS answers must be rejected");
+            // حل‌شدن به IP خصوصی → مجاز
+            ModemHttpTransport.DnsResolver = (_, _) => Task.FromResult(new[] { System.Net.IPAddress.Parse("192.168.1.50") });
+            var good = await ModemHttpTransport.ValidateTargetAsync(new Uri("http://modem/"), true);
+            Assert(good.ok, "private DNS answer must be allowed: " + good.reason);
+            // Loopback: فقط با opt-in صریح (مسیر قدیمی true)
+            var lo = await ModemHttpTransport.ValidateTargetAsync(new Uri("http://127.0.0.1:8080/"), false);
+            Assert(!lo.ok, "loopback without opt-in must be rejected");
+            var loOk = await ModemHttpTransport.ValidateTargetAsync(new Uri("http://127.0.0.1:8080/"), true);
+            Assert(loOk.ok, "loopback with opt-in must be allowed");
+        }
+        finally { ModemHttpTransport.DnsResolver = saved; }
+    }
+
+    private static async Task TransportConnectGuardBlocksPublicTarget()
+    {
+        // بند ۴.۴: سیاست مقصد در «خود لایه» و در لحظه‌ی اتصال — حتی بدون اعتبارسنجی فراخوان، مقصد عمومی بسته است؛
+        // هیچ بسته‌ای به شبکه نمی‌رود (پیش از DNS/اتصال پرتاب می‌شود)
+        using var http = ModemHttpTransport.NewClient(null, 1200);
+        foreach (var url in new[] { "http://8.8.8.1/", "http://example.com/" })
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                using var resp = await http.SendAsync(req);
+                Assert(false, "send to " + url + " must be blocked by the transport guard");
+            }
+            catch (HttpRequestException ex)
+            {
+                Assert(ex.InnerException is ModemTargetPolicyException,
+                    "guard must throw ModemTargetPolicyException before connecting for " + url +
+                    "; got " + (ex.InnerException?.GetType().Name ?? ex.GetType().Name));
+            }
+        }
+    }
+
+    private static async Task ProbeBasicAuthNotForwardedOnRedirect()
+    {
+        // بند ۴.۶: احراز هویت فقط برای مقصد تأییدشده‌ی اول می‌رود؛ Redirect (حتی به میزبان محلی دیگر) دنبال نمی‌شود
+        await using var serverB = new HeaderCaptureServer();                 // مقصد دوم — نباید هیچ درخواستی ببیند
+        await using var serverA = new HeaderCaptureServer(
+            redirectTo: "http://127.0.0.1:" + serverB.Port + "/");          // مبدأ اول — 302 می‌دهد
+        var page = await LocalNet.ProbePageAsync("127.0.0.1", serverA.Port, 3000, default, null, "admin", "secretpass");
+        Assert(page.ok && page.code == 302, "302 answer from the confirmed local target counts as alive; got ok=" + page.ok + " code=" + page.code);
+        Assert(serverA.Heads.Any(h => h.Contains("Authorization: Basic", StringComparison.OrdinalIgnoreCase)),
+            "Basic auth must reach the confirmed local target (رفتار موجود حفظ شود)");
+        Assert(serverB.Heads.Count == 0,
+            "redirect must NOT be followed — credentials must never reach another origin; B saw " + serverB.Heads.Count);
+    }
+
+    private static Task TlsSelfSignedOnlyForLocalIpTarget()
+    {
+        Assert(ModemHttpTransport.IsSelfSignedAcceptableFor("192.168.1.1"), "private IPv4 target recognized");
+        Assert(ModemHttpTransport.IsSelfSignedAcceptableFor("10.0.0.5"), "10/8 target recognized");
+        Assert(ModemHttpTransport.IsSelfSignedAcceptableFor("169.254.1.1"), "link-local target recognized");
+        Assert(ModemHttpTransport.IsSelfSignedAcceptableFor("127.0.0.1"), "loopback target recognized");
+        Assert(ModemHttpTransport.IsSelfSignedAcceptableFor("[::1]"), "IPv6 loopback target recognized");
+        Assert(!ModemHttpTransport.IsSelfSignedAcceptableFor("8.8.8.8"), "public IP rejected");
+        Assert(!ModemHttpTransport.IsSelfSignedAcceptableFor("modem.local"), "hostname rejected for self-signed exception");
+
+        using var rsa = RSA.Create(2048);
+        var request = new CertificateRequest("CN=router", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var valid = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+        using var validChain = new X509Chain();
+        validChain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        var validChainBuilt = validChain.Build(valid);
+        Assert(!validChainBuilt && validChain.ChainStatus.Any(x => x.Status == X509ChainStatusFlags.UntrustedRoot),
+            "self-signed certificate must produce an untrusted-root chain result");
+
+        var localErrors = SslPolicyErrors.RemoteCertificateChainErrors | SslPolicyErrors.RemoteCertificateNameMismatch;
+        Assert(ModemHttpTransport.IsLocalSelfSignedCertificateAcceptable("192.168.1.1", valid, validChain, localErrors),
+            "valid self-signed certificate accepted only for local IP target");
+        Assert(!ModemHttpTransport.IsLocalSelfSignedCertificateAcceptable("8.8.8.8", valid, validChain, localErrors),
+            "same certificate rejected for public IP");
+        Assert(!ModemHttpTransport.IsLocalSelfSignedCertificateAcceptable("modem.local", valid, validChain, localErrors),
+            "same certificate rejected for hostname target");
+        Assert(!ModemHttpTransport.IsLocalSelfSignedCertificateAcceptable("192.168.1.1", valid, validChain,
+            localErrors | SslPolicyErrors.RemoteCertificateNotAvailable), "additional TLS errors are rejected");
+
+        using var expired = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-30), DateTimeOffset.UtcNow.AddDays(-1));
+        using var expiredChain = new X509Chain();
+        expiredChain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        expiredChain.Build(expired);
+        Assert(!ModemHttpTransport.IsLocalSelfSignedCertificateAcceptable("192.168.1.1", expired, expiredChain,
+            SslPolicyErrors.RemoteCertificateChainErrors | SslPolicyErrors.RemoteCertificateNameMismatch),
+            "expired self-signed certificate rejected");
+
+        return Task.CompletedTask;
+    }
+
+    private static async Task RebootPublicIpLiteralBlocked()
+    {
+        // بند ۴.۷: فرمان ریبوت با IP یا دامنه‌ی عمومی — پیش از هر اتصالی NotSent
+        LocalNet.ResetMci();
+        try
+        {
+            var r1 = await LocalNet.RebootMciAsync("8.8.8.8", 80, "admin", "secretpass", 1500, false);
+            Assert(r1.outcome == RebootOutcome.NotSent, "public IP must be NotSent; got " + r1.outcome);
+            Assert(r1.note.Contains("مجاز نیست"), "policy note expected: " + r1.note);
+            var r2 = await LocalNet.RebootMciAsync("example.com", 80, "admin", "secretpass", 1500, false);
+            Assert(r2.outcome == RebootOutcome.NotSent, "public domain must be NotSent; got " + r2.outcome);
+            // PolicyBlocked در طبقه‌بندی خطای ارسال = قطعاً ارسال‌نشده (NotSent)
+            Assert(LocalNet.ClassifySendFailure(ModemHttpTransport.PolicyBlockedPrefix + "x") == RebootOutcome.NotSent,
+                "policy-blocked error must classify as NotSent");
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    /// <summary>سرور loopback کوچک برای ثبت هدرهای خام درخواست — پاسخ ۲۰۰ یا Redirect به مقصد دلخواه</summary>
+    private sealed class HeaderCaptureServer : IAsyncDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly CancellationTokenSource _cts = new();
+        private readonly string? _redirectTo;
+        public int Port { get; }
+        public System.Collections.Generic.List<string> Heads { get; } = new();
+
+        public HeaderCaptureServer(string? redirectTo = null)
+        {
+            _redirectTo = redirectTo;
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _ = Task.Run(Loop);
+        }
+
+        private async Task Loop()
+        {
+            while (!_cts.IsCancellationRequested)
+            {
+                TcpClient c;
+                try { c = await _listener.AcceptTcpClientAsync(_cts.Token); }
+                catch { break; }
+                _ = Task.Run(() => Serve(c));
+            }
+        }
+
+        private async Task Serve(TcpClient client)
+        {
+            using (client)
+            {
+                try
+                {
+                    var s = client.GetStream();
+                    var sb = new StringBuilder();
+                    var one = new byte[1];
+                    while (!sb.ToString().Contains("\r\n\r\n", StringComparison.Ordinal))
+                    {
+                        int n = await s.ReadAsync(one, 0, 1, _cts.Token);
+                        if (n <= 0) return;
+                        sb.Append((char)one[0]);
+                    }
+                    lock (Heads) Heads.Add(sb.ToString());
+                    string resp = _redirectTo != null
+                        ? "HTTP/1.1 302 Found\r\nLocation: " + _redirectTo + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        : "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nok";
+                    await s.WriteAsync(Encoding.ASCII.GetBytes(resp), _cts.Token);
+                    await s.FlushAsync(_cts.Token);
+                }
+                catch { }
+            }
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            _cts.Cancel();
+            try { _listener.Stop(); } catch { }
+            return ValueTask.CompletedTask;
+        }
     }
 
     // ───────────── ریبوت خودکار: منطق تصمیم و تأیید (AutoRebootController) ─────────────
@@ -1405,18 +1814,42 @@ internal static class Program
         return Task.CompletedTask;
     }
 
-    private static Task PolicyGatewayDropConfirms()
+    private static Task PolicyGatewayCycleAloneNotEnough()
     {
+        // گزارش بازبینی §4: قطع‌وبازگشت Gateway به‌تنهایی تأیید قطعی نیست (کابل/وای‌فای هم می‌تواند باشد)
         var c = new AutoRebootController();
         c.ObserveExternal(true, false, T0);
         c.RecordAttempt(RebootOutcome.Succeeded, "ok", T0.AddMinutes(5));
         c.ObserveGateway(true, T0.AddMinutes(5));
-        c.ObserveGateway(false, T0.AddMinutes(6));   // مودم در حال ریبوت
-        c.ObserveGateway(true, T0.AddMinutes(7));    // برگشت
-        Assert(c.Verify == RebootVerify.Confirmed, "gateway drop+return must confirm the reboot; got " + c.Verify);
-        c.ObserveExternal(true, false, T0.AddMinutes(8));
+        c.ObserveGateway(false, T0.AddMinutes(6));   // شاید مودم در حال ریبوت…
+        c.ObserveGateway(true, T0.AddMinutes(7));    // …یا شاید کابل لحظه‌ای قطع شد
+        Assert(c.Verify == RebootVerify.Pending,
+            "gateway cycle alone must NOT confirm the reboot; got " + c.Verify);
         var r = c.Evaluate(GoodFacts(), T0.AddMinutes(8));
-        Assert(r != RebootBlockReason.PendingVerification, "confirmed reboot must clear the pending block; got " + r);
+        Assert(r == RebootBlockReason.PendingVerification, "still pending; got " + r);
+        // در نبود شواهد کافی، بعد از پنجره نتیجه «نامشخص» می‌ماند — نه تأیید
+        var r2 = c.Evaluate(GoodFacts(), T0.AddMinutes(25));
+        Assert(c.Verify == RebootVerify.Unknown, "without enough evidence the result stays Unknown; got " + c.Verify);
+        Assert(r2 != RebootBlockReason.PendingVerification, "expired window clears the pending block; got " + r2);
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicyGatewayCyclePlusRecoveryConfirms()
+    {
+        // §4: دو نشانه‌ی مستقل — چرخه‌ی Gateway «همراه با» بازگشت اینترنت خارجی → تأیید ریبوت
+        var c = new AutoRebootController();
+        c.ObserveExternal(true, false, T0);
+        c.RecordAttempt(RebootOutcome.Indeterminate, "", T0.AddMinutes(5));
+        c.ObserveGateway(true, T0.AddMinutes(5));
+        c.ObserveGateway(false, T0.AddMinutes(6));   // مودم در حال ریبوت
+        c.ObserveGateway(true, T0.AddMinutes(7));    // برگشت Gateway — هنوز به‌تنهایی کافی نیست
+        Assert(c.Verify == RebootVerify.Pending, "gateway cycle alone is not enough; got " + c.Verify);
+        c.ObserveInternet(true, T0.AddMinutes(9));   // بازگشت اینترنت — نشانه‌ی دوم مستقل
+        Assert(c.Verify == RebootVerify.Confirmed,
+            "gateway cycle + internet recovery (two independent signs) must confirm; got " + c.Verify);
+        c.ObserveExternal(false, null, T0.AddMinutes(9));
+        var r = c.Evaluate(GoodFacts(), T0.AddMinutes(10));
+        Assert(r == RebootBlockReason.ExternalUp, "confirmed reboot + internet up → no new reboot; got " + r);
         return Task.CompletedTask;
     }
 
@@ -1526,17 +1959,37 @@ internal static class Program
     private static Task PolicyDnsFailureBlocks()
     {
         var c = new AutoRebootController();
-        // همه‌ی نمونه‌ها شکست ولی IP در دسترس است → خرابی DNS، نه قطعی اینترنت (گزارش ۵.۳)
-        c.ObserveExternal(true, true, T0);
+        // گزارش ۳.۴: خرابی DNS فقط وقتی «تأیید شده» که تست DNS مستقل شکست خورده و مسیر IP باز باشد
+        c.ObserveExternal(true, false /*DNS واقعاً خراب*/, true /*مسیر IP باز*/, T0);
         var r1 = c.Evaluate(GoodFacts(), T0.AddMinutes(30));
-        Assert(r1 == RebootBlockReason.DnsOnlyFailure, "DNS-only failure must never reboot; got " + r1);
+        Assert(r1 == RebootBlockReason.DnsOnlyFailure, "confirmed DNS failure must never reboot; got " + r1);
         var r2 = c.Evaluate(GoodFacts(), T0.AddMinutes(60));
         Assert(r2 == RebootBlockReason.DnsOnlyFailure, "still blocked after an hour; got " + r2);
 
-        // اگر بعداً IP هم قطع شد، قطعی واقعی از همان لحظه شمرده می‌شود
-        c.ObserveExternal(true, false, T0.AddMinutes(61));
+        // اگر بعداً مسیر IP هم بسته شد، قطعی واقعی از همان لحظه شمرده می‌شود
+        c.ObserveExternal(true, null, false, T0.AddMinutes(61));
         var r3 = c.Evaluate(GoodFacts(), T0.AddMinutes(62));
         Assert(r3 == RebootBlockReason.BelowThreshold, "real outage restarts the threshold; got " + r3);
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicyIpPathAvailableNoReboot()
+    {
+        // گزارش ۳.۴: موفقیت TCP به‌تنهایی «خرابی DNS» را ثابت نمی‌کند — بدون تست DNS ناموفق،
+        // وضعیت IpPathAvailable است و ریبوت هم انجام نمی‌شود
+        var c = new AutoRebootController();
+        c.ObserveExternal(true, true /*DNS کار می‌کند*/, true /*مسیر IP باز*/, T0);
+        var r1 = c.Evaluate(GoodFacts(), T0.AddMinutes(30));
+        Assert(r1 == RebootBlockReason.IpPathAvailable,
+            "DNS fine + IP open must be IpPathAvailable, not DnsOnlyFailure; got " + r1);
+
+        // حتی بدون نتیجه‌ی تست DNS (null) هم نباید برچسب «خرابی DNS» بخورد
+        var c2 = new AutoRebootController();
+        c2.ObserveExternal(true, null, true, T0);
+        var r2 = c2.Evaluate(GoodFacts(), T0.AddMinutes(30));
+        Assert(r2 == RebootBlockReason.IpPathAvailable,
+            "unknown DNS state + IP open must NOT be labeled DNS failure; got " + r2);
+        Assert(r2 != RebootBlockReason.DnsOnlyFailure, "DnsOnlyFailure requires a confirmed DNS test");
         return Task.CompletedTask;
     }
 
@@ -1803,9 +2256,14 @@ internal static class Program
 
         // ── ریبوت (LT643: systemreboot.cgi?Command=Reset) — حالات واقعی پاسخ مودم ──
         public bool HasSessionStok;     // LT643: maintenance.cgi?Command=getSessinStok → توکن X-Stok
+        public bool FailSessinStok;     // خطای ارتباطی روی getSessinStok (برای LT643 یعنی ریبوت ارسال نمی‌شود)
+        public bool FailSysInfo;        // systeminfo.cgi صفحه‌ی ورود می‌دهد → مدل شناسایی نمی‌شود
+        public string ModelName = "HA6400";   // مدل گزارش‌شده در systeminfo.cgi (product_model واقعی)
+        public bool StopListenerAfterSysInfo; // بعد از پاسخ systeminfo شنونده بسته می‌شود (گزارش ۳.۳ — قطع پیش از ارسال)
         public SimRebootMode RebootMode = SimRebootMode.Ok;
         public int RebootCommands;      // تعداد فرمان‌های systemreboot دریافت‌شده
         private int _stateTwoSeen;
+        private bool _listenerStopped;
         private readonly TcpListener _listener;
         private readonly CancellationTokenSource _cts = new();
 
@@ -1896,6 +2354,7 @@ internal static class Program
             }
             if (path.Contains("maintenance.cgi", StringComparison.Ordinal))
             {
+                if (FailSessinStok) return null;   // اتصال بدون پاسخ بسته می‌شود — خطای ارتباطی
                 // LT643: maintenance.cgi?Command=getSessinStok → توکن X-Stok برای POSTها؛ HA6400 این endpoint را ندارد
                 if (HasSessionStok && path.Contains("Command=getSessinStok", StringComparison.Ordinal))
                     return Xml("<xml><sess_stok>SESS789</sess_stok></xml>");
@@ -1907,19 +2366,37 @@ internal static class Program
             if (method == "POST" && path.Contains("systemreboot.cgi", StringComparison.Ordinal))
             {
                 RebootCommands++;
+                lock (Log) Log.Add("xstok=" + head.Contains("X-Stok", StringComparison.OrdinalIgnoreCase));
                 return RebootMode switch
                 {
                     SimRebootMode.Ok => Xml("<xml><reboot><state>1</state></reboot></xml>"),
                     SimRebootMode.Error500 => Resp("<xml><error>busy</error></xml>", code: "500 Internal Server Error"),
                     SimRebootMode.Login => LoginPage(),
+                    // Redirect هم‌مبدأ: به همان میزبان برمی‌گردد و در نهایت موفق می‌شود
+                    SimRebootMode.RedirectSame => Resp("", code: "302 Found", extra: "Location: /reboot-done.cgi"),
+                    // Redirect غیرهم‌مبدأ: هرگز نباید دنبال شود و نباید «موفق» حساب شود
+                    SimRebootMode.RedirectCross => Resp("", code: "302 Found", extra: "Location: http://evil.example/steal"),
                     _ => null
                 };
             }   // catch-all: بدون نشست، همه‌چیز = صفحهٔ ورود
 
+            if (method == "GET" && path.Contains("reboot-done.cgi", StringComparison.Ordinal))
+                return Xml("<xml><reboot><state>1</state></reboot></xml>");
             if (method == "GET")
             {
                 if (path.Contains("wirelessstatus.cgi", StringComparison.Ordinal)) return Xml(WirelessXml);
-                if (path.Contains("systeminfo.cgi", StringComparison.Ordinal)) return Xml(SysInfoXml);
+                if (path.Contains("systeminfo.cgi", StringComparison.Ordinal))
+                {
+                    if (FailSysInfo) return LoginPage();
+                    var resp = Xml(SysInfoXml.Replace("<product_model>HA6400</product_model>",
+                        "<product_model>" + ModelName + "</product_model>"));
+                    if (StopListenerAfterSysInfo && !_listenerStopped)
+                    {
+                        _listenerStopped = true;
+                        try { _listener.Stop(); } catch { }   // از این لحظه اتصال تازه‌ای پذیرفته نمی‌شود
+                    }
+                    return resp;
+                }
                 if (path.Contains("throughput.cgi", StringComparison.Ordinal)) return Xml(ThroughputXml);
                 if (path.Contains("pdn_info.cgi", StringComparison.Ordinal)) return Xml(PdnXml);
                 if (path.Contains("dhcpcliinfo.cgi", StringComparison.Ordinal)) return Xml(DhcpXml);
@@ -2191,6 +2668,655 @@ internal static class Program
                 Assert(sim.Log.Any(l => l.Contains("setLOGINvalue")), "probe must log in like the browser");
         }
         finally { LocalNet.ResetMci(); }
+    }
+
+    // ───────────── استاندارد NMP-1: پروفایل‌های مودم (فاز ۲ گزارش بازبینی) ─────────────
+
+    private static string ShippedModemsDir => Path.Combine(AppContext.BaseDirectory, "modems");
+    private static string InvalidFixturesDir => Path.Combine(AppContext.BaseDirectory, "fixtures", "invalid");
+
+    private static ModemProfile LoadShipped(string fileName)
+    {
+        string path = Path.Combine(ShippedModemsDir, fileName);
+        Assert(File.Exists(path), "shipped profile missing: " + path);
+        var p = ModemProfileJson.Parse(File.ReadAllText(path));
+        Assert(p != null, "shipped profile must parse: " + fileName);
+        return p!;
+    }
+
+    private static Task ShippedProfilesValid()
+    {
+        Assert(Directory.Exists(ShippedModemsDir), "modems folder must be copied next to tests: " + ShippedModemsDir);
+        var files = Directory.GetFiles(ShippedModemsDir, "*.json")
+            .Where(f => !Path.GetFileName(f).Equals("index.json", StringComparison.OrdinalIgnoreCase)).ToList();
+        Assert(files.Count >= 6, "at least 6 shipped profiles expected; got " + files.Count);
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var f in files)
+        {
+            var p = ModemProfileJson.Parse(File.ReadAllText(f));
+            Assert(p != null, "must parse: " + Path.GetFileName(f));
+            var errors = ModemProfileValidator.Validate(p).Where(e => !e.IsWarning).ToList();
+            Assert(errors.Count == 0, Path.GetFileName(f) + " must be valid; first error: " +
+                (errors.Count > 0 ? errors[0].Path + " — " + errors[0].En : ""));
+            ids.Add(p!.Id ?? "");
+        }
+        foreach (var expected in new[] { "mci-lt643", "mci-ha6400", "huawei-lte", "zte-lte", "generic", "mikrotik-routeros-lte" })
+            Assert(ids.Contains(expected), "expected shipped profile id missing: " + expected);
+        return Task.CompletedTask;
+    }
+
+    private static Task ProfileIndexAndHashes()
+    {
+        string indexPath = Path.Combine(ShippedModemsDir, "index.json");
+        Assert(File.Exists(indexPath), "index.json must ship with profiles");
+        var entries = ModemProfileStore.ParseIndex(File.ReadAllText(indexPath));
+        Assert(entries != null && entries.Count >= 6, "index must parse with ≥6 entries");
+        foreach (var e in entries!)
+        {
+            string file = Path.Combine(ShippedModemsDir, e.File);
+            Assert(File.Exists(file), "indexed file missing: " + e.File);
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            string actual = Convert.ToHexString(sha.ComputeHash(File.ReadAllBytes(file))).ToLowerInvariant();
+            Assert(actual == e.Sha256, $"sha256 mismatch for {e.File}: index={e.Sha256} actual={actual}");
+        }
+        return Task.CompletedTask;
+    }
+
+    private static Task InvalidFixturesRejected()
+    {
+        Assert(Directory.Exists(InvalidFixturesDir), "invalid fixtures must be copied next to tests");
+        var files = Directory.GetFiles(InvalidFixturesDir, "*.json");
+        Assert(files.Length >= 6, "6 invalid fixtures expected; got " + files.Length);
+        foreach (var f in files)
+        {
+            var p = ModemProfileJson.Parse(File.ReadAllText(f));
+            Assert(p != null, "fixture must be valid JSON (invalidity is semantic): " + Path.GetFileName(f));
+            var errors = ModemProfileValidator.Validate(p).Where(e => !e.IsWarning).ToList();
+            Assert(errors.Count > 0, "invalid fixture must be rejected: " + Path.GetFileName(f));
+        }
+        // هر ایراد باید در مسیر درست گزارش شود (بند ۴: «پروفایل + مسیر + دلیل»)
+        string PathOf(string name, Func<ProfileValidationError, bool> pred)
+        {
+            var p = ModemProfileJson.Parse(File.ReadAllText(Path.Combine(InvalidFixturesDir, name)))!;
+            var errs = ModemProfileValidator.Validate(p).Where(pred).ToList();
+            return errs.Count > 0 ? errs[0].Path : "";
+        }
+        Assert(PathOf("public-host.json", e => e.Path.StartsWith("connection.defaultHosts")).Length > 0, "public host must fail at connection.defaultHosts");
+        Assert(PathOf("header-injection.json", e => e.Path.StartsWith("connection.defaultHeaders")).Length > 0, "CRLF header must fail at connection.defaultHeaders");
+        Assert(PathOf("ambiguous-extract.json", e => e.Path.Contains("extract")).Length > 0, "ambiguous extract must fail at the extract path");
+        Assert(PathOf("duplicate-step-ids.json", e => e.En.Contains("duplicate step id")).Length > 0, "duplicate step id must be reported");
+        Assert(PathOf("capability-mismatch.json", e => e.Path == "capabilities.signal").Length > 0, "capability without command must fail at capabilities.signal");
+        Assert(PathOf("bad-retry-ref.json", e => e.En.Contains("retry target")).Length > 0, "missing retry target must be reported");
+        return Task.CompletedTask;
+    }
+
+    private static Task UnknownFormatVersionRejected()
+    {
+        var p = LoadShipped("LT643.json");
+        p.FormatVersion = 2;
+        var errors = ModemProfileValidator.Validate(p);
+        Assert(errors.Any(e => e.Path == "formatVersion" && !e.IsWarning), "formatVersion 2 must be rejected");
+        p.FormatVersion = 1;
+        p.Format = "something-else";
+        errors = ModemProfileValidator.Validate(p);
+        Assert(errors.Any(e => e.Path == "format" && !e.IsWarning), "wrong format string must be rejected");
+        return Task.CompletedTask;
+    }
+
+    private static Task DangerousCommandNeedsPolicy()
+    {
+        var p = LoadShipped("LT643.json");
+        Assert(!ModemProfileValidator.HasErrors(ModemProfileValidator.Validate(p)), "shipped LT643 must be valid before mutation");
+
+        p.Safety!.CommandPolicy = null;
+        var errors = ModemProfileValidator.Validate(p);
+        Assert(errors.Any(e => e.Path.StartsWith("safety.commandPolicy") && !e.IsWarning),
+            "reboot without commandPolicy must be rejected (بند ۵)");
+
+        p = LoadShipped("LT643.json");
+        p.Commands!["reboot"].Confirm = null;
+        errors = ModemProfileValidator.Validate(p);
+        Assert(errors.Any(e => e.Path.StartsWith("commands.reboot.confirm") && !e.IsWarning),
+            "reboot without confirm must be rejected");
+
+        p = LoadShipped("LT643.json");
+        p.Commands!["reboot"].OnIndeterminate = "resend-anyway";
+        errors = ModemProfileValidator.Validate(p);
+        Assert(errors.Any(e => e.Path.Contains("onIndeterminate") && !e.IsWarning),
+            "blind resend on indeterminate must be rejected (بند ۵)");
+
+        p = LoadShipped("LT643.json");
+        p.Safety!.ForbiddenRequestPatterns = null;
+        errors = ModemProfileValidator.Validate(p);
+        Assert(errors.Any(e => e.Path.StartsWith("safety.forbiddenRequestPatterns") && !e.IsWarning),
+            "reboot without factory-reset forbidden pattern must be rejected");
+        return Task.CompletedTask;
+    }
+
+    private static Task MetricValidationRules()
+    {
+        var p = LoadShipped("LT643.json");
+        p.Metrics!["fooBar"] = new MetricSpec
+        {
+            Type = "number", Unit = "dB", Direction = "higher-is-better",
+            NullBehavior = "unknown", Technologies = new List<string> { "lte" }
+        };
+        var q = p.Metrics["rsrp"].Quality!;
+        q.Excellent = -120; q.Good = -110; q.Fair = -100; // برای higher-is-better باید excellent ≥ good ≥ fair
+        p.Metrics["sinr"].MinValid = 50; p.Metrics["sinr"].MaxValid = -50;
+        var errors = ModemProfileValidator.Validate(p);
+        Assert(errors.Any(e => e.Path == "metrics.fooBar" && !e.IsWarning), "unknown metric name must be rejected");
+        Assert(errors.Any(e => e.Path.StartsWith("metrics.rsrp.quality") && !e.IsWarning), "wrong quality ordering must be rejected");
+        Assert(errors.Any(e => e.Path == "metrics.sinr" && !e.IsWarning), "minValid ≥ maxValid must be rejected");
+        return Task.CompletedTask;
+    }
+
+    private static Task LoginVariableAndCycleChecks()
+    {
+        // استفاده از متغیر تعریف‌نشده
+        string json1 = """
+        {"format":"netsanj.modem-profile","formatVersion":1,"id":"t-var","profileVersion":"1.0.0",
+         "label":{"fa":"تست","en":"Test"},"technology":"lte",
+         "connection":{"transport":"http","style":"form-html","defaultHosts":["192.168.1.1"],"defaultPort":80},
+         "auth":{"method":"form-session","login":{"totalTimeoutMs":5000,"steps":[
+           {"id":"s1","request":{"method":"POST","path":"/login.cgi","body":"u={username}&t={stok}"}}]}},
+         "capabilities":{"signal":false,"usage":false,"devices":false,"wan":false,"uptime":false,"reboot":false},
+         "commands":{}}
+        """;
+        var p1 = ModemProfileJson.Parse(json1);
+        Assert(p1 != null, "json1 must parse");
+        var e1 = ModemProfileValidator.Validate(p1);
+        Assert(e1.Any(e => !e.IsWarning && e.En.Contains("undefined")), "use of undefined {stok} must be rejected (بند ۳.۴)");
+
+        // چرخه‌ی then بین دو مرحله
+        string json2 = """
+        {"format":"netsanj.modem-profile","formatVersion":1,"id":"t-cycle","profileVersion":"1.0.0",
+         "label":{"fa":"تست","en":"Test"},"technology":"lte",
+         "connection":{"transport":"http","style":"form-html","defaultHosts":["192.168.1.1"],"defaultPort":80},
+         "auth":{"method":"form-session","login":{"totalTimeoutMs":5000,"steps":[
+           {"id":"aa","request":{"method":"GET","path":"/a"},"branches":[{"when":{"var":"username","exists":true},"then":"bb"}]},
+           {"id":"bb","request":{"method":"GET","path":"/b"},"branches":[{"when":{"var":"username","exists":true},"then":"aa"}]}]}},
+         "capabilities":{"signal":false,"usage":false,"devices":false,"wan":false,"uptime":false,"reboot":false},
+         "commands":{}}
+        """;
+        var p2 = ModemProfileJson.Parse(json2);
+        Assert(p2 != null, "json2 must parse");
+        var e2 = ModemProfileValidator.Validate(p2);
+        Assert(e2.Any(e => !e.IsWarning && e.En.Contains("cycle")), "then cycle must be rejected (بند ۳.۴)");
+
+        // retry بدون سقف
+        string json3 = """
+        {"format":"netsanj.modem-profile","formatVersion":1,"id":"t-retry","profileVersion":"1.0.0",
+         "label":{"fa":"تست","en":"Test"},"technology":"lte",
+         "connection":{"transport":"http","style":"form-html","defaultHosts":["192.168.1.1"],"defaultPort":80},
+         "auth":{"method":"form-session","login":{"totalTimeoutMs":5000,"steps":[
+           {"id":"aa","request":{"method":"GET","path":"/a"},
+            "extract":{"st":{"from":"status"}},
+            "branches":[{"when":{"var":"st","equals":"2"},"retry":"aa"}]}]}},
+         "capabilities":{"signal":false,"usage":false,"devices":false,"wan":false,"uptime":false,"reboot":false},
+         "commands":{}}
+        """;
+        var p3 = ModemProfileJson.Parse(json3);
+        Assert(p3 != null, "json3 must parse");
+        var e3 = ModemProfileValidator.Validate(p3);
+        Assert(e3.Any(e => !e.IsWarning && e.En.Contains("maxRetries")), "retry without maxRetries must be rejected (بند ۳.۴)");
+        return Task.CompletedTask;
+    }
+
+    private static Task VariableResolverSecurity()
+    {
+        var vars = new Dictionary<string, string?>
+        {
+            ["username"] = "admin",
+            ["password"] = "p@ss&word",
+            ["evil"] = "x\r\nX-Injected: yes"
+        };
+        // Query/Form — رمزگذاری کامل
+        var q = VariableResolver.Resolve("u={username}&p={password}", vars, VariableContext.Query);
+        Assert(q.Ok && q.Value == "u=admin&p=p%40ss%26word", "query encoding failed: " + q.Value);
+        // متغیر ناشناخته — فقط «نام» گزارش می‌شود
+        var u = VariableResolver.Resolve("/a/{stok}/b", vars, VariableContext.Path);
+        Assert(!u.Ok && u.UnknownVariable == "stok" && !u.ErrorFa.Contains("p@ss"), "unknown variable must fail without leaking values");
+        // Path Traversal — هم از مقدار هم از خود قالب
+        var t1 = VariableResolver.Resolve("a/../b", vars, VariableContext.Path);
+        Assert(!t1.Ok, "literal .. in path must be rejected");
+        vars["seg"] = "a/b";
+        var t2 = VariableResolver.Resolve("/x/{seg}", vars, VariableContext.Path);
+        Assert(!t2.Ok, "slash in path variable must be rejected");
+        // Header Injection
+        var h = VariableResolver.Resolve("{evil}", vars, VariableContext.Header);
+        Assert(!h.Ok, "CR/LF in header variable must be rejected");
+        // سقف طول
+        var longT = VariableResolver.Resolve(new string('a', 1100), vars, VariableContext.Literal);
+        Assert(!longT.Ok, "over-long output must be rejected");
+        // جانگهدارها و حذف راز از لاگ
+        var names = VariableResolver.ExtractPlaceholders("/{aa}/{bb}/{aa}");
+        Assert(names.Count == 2 && names[0] == "aa" && names[1] == "bb", "placeholder extraction failed");
+        string redacted = VariableResolver.RedactSecrets("log p@ss&word end", vars);
+        Assert(!redacted.Contains("p@ss&word") && redacted.Contains("***"), "password must be redacted from logs");
+        return Task.CompletedTask;
+    }
+
+    private static Task TargetPolicyRules()
+    {
+        // IPv4
+        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("192.168.1.1")), "192.168/16 must be private");
+        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("10.0.0.5")), "10/8 must be private");
+        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("172.16.0.1")), "172.16/12 must be private");
+        Assert(!ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("172.32.0.1")), "172.32/16 must NOT be private");
+        // گزارش ۳.۲: Loopback به‌صورت پیش‌فرض «مسدود» است و فقط با opt-in صریح باز می‌شود
+        Assert(!ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("127.0.0.1")), "loopback must be blocked by default (۳.۲)");
+        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("127.0.0.1"), allowLoopback: true), "loopback must open with explicit opt-in");
+        Assert(ModemTargetPolicy.IsLoopback(IPAddress.Parse("127.0.0.1")) && ModemTargetPolicy.IsLoopback(IPAddress.Parse("::1")), "IsLoopback detection");
+        Assert(!ModemTargetPolicy.IsLoopback(IPAddress.Parse("192.168.1.1")), "private is not loopback");
+        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("169.254.1.1")), "link-local must be allowed");
+        Assert(!ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("8.8.8.8")), "public IP must be rejected");
+        // IPv6
+        Assert(!ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("::1")), "::1 must be blocked by default (۳.۲)");
+        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("::1"), allowLoopback: true), "::1 with explicit opt-in");
+        Assert(!ModemTargetPolicy.IsAllowedHostString("127.0.0.1"), "loopback literal host must be blocked by default");
+        Assert(ModemTargetPolicy.IsAllowedHostString("127.0.0.1", allowLoopback: true), "loopback literal host with opt-in");
+        Assert(!ModemTargetPolicy.IsAllowedHostString("[::1]"), "bracketed IPv6 loopback blocked by default");
+        Assert(ModemTargetPolicy.IsAllowedHostString("[fd00::1]"), "bracketed ULA host must be allowed");
+        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("fe80::1")), "fe80::/10 must be allowed");
+        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("fd00::1")), "fc00::/7 must be allowed");
+        Assert(!ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("2001:4860::8888")), "public IPv6 must be rejected");
+        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("::ffff:192.168.1.1")), "IPv4-mapped private must be unwrapped and allowed");
+        Assert(!ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("::ffff:127.0.0.1")), "IPv4-mapped loopback must stay blocked by default");
+        // نام میزبان
+        Assert(ModemTargetPolicy.IsAllowedHostString("192.168.1.1"), "private IP literal must be allowed");
+        Assert(ModemTargetPolicy.IsAllowedHostString("modem"), "single-label hostname must be allowed");
+        Assert(ModemTargetPolicy.IsAllowedHostString("hi.link"), "hi.link must be allowed");
+        Assert(ModemTargetPolicy.IsAllowedHostString("myrouter.local"), ".local must be allowed");
+        Assert(!ModemTargetPolicy.IsAllowedHostString("google.com"), "public FQDN must be rejected");
+        Assert(!ModemTargetPolicy.IsAllowedHostString("a\r\nb"), "CR/LF host must be rejected");
+        Assert(!ModemTargetPolicy.IsAllowedHostString(""), "empty host must be rejected");
+        // پورت و DNS
+        Assert(ModemTargetPolicy.IsAllowedPort(80) && ModemTargetPolicy.IsAllowedPort(443) && ModemTargetPolicy.IsAllowedPort(22), "standard modem ports must be allowed");
+        Assert(!ModemTargetPolicy.IsAllowedPort(445) && !ModemTargetPolicy.IsAllowedPort(25), "non-modem ports must be rejected");
+        Assert(ModemTargetPolicy.AreAllResolvedAddressesAllowed(new[] { IPAddress.Parse("192.168.1.1"), IPAddress.Parse("10.0.0.1") }), "all-private DNS answers must pass");
+        Assert(!ModemTargetPolicy.AreAllResolvedAddressesAllowed(new[] { IPAddress.Parse("192.168.1.1"), IPAddress.Parse("127.0.0.1") }), "one loopback in DNS answers must fail by default");
+        Assert(ModemTargetPolicy.AreAllResolvedAddressesAllowed(new[] { IPAddress.Parse("127.0.0.1") }, allowLoopback: true), "loopback DNS answers pass only with opt-in");
+        Assert(!ModemTargetPolicy.AreAllResolvedAddressesAllowed(new[] { IPAddress.Parse("192.168.1.1"), IPAddress.Parse("8.8.8.8") }), "mixed DNS answers must fail (ضد rebinding)");
+        Assert(!ModemTargetPolicy.AreAllResolvedAddressesAllowed(Array.Empty<IPAddress>()), "empty DNS answers must fail");
+        return Task.CompletedTask;
+    }
+
+    private static Task StoreReloadAndUserOverride()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "netsanj-test-" + Guid.NewGuid().ToString("N"));
+        Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", dir);
+        try
+        {
+            string userModems = Path.Combine(dir, "modems");
+            Directory.CreateDirectory(userModems);
+            // نسخه‌ی کاربر از LT643 با برچسب متفاوت — باید بر نسخه‌ی داخلی مقدم شود
+            var lt = LoadShipped("LT643.json");
+            lt.Label = new BilingualText { Fa = "LT643 سفارشی کاربر", En = "User custom LT643" };
+            File.WriteAllText(Path.Combine(userModems, "LT643.json"),
+                System.Text.Json.JsonSerializer.Serialize(lt, new System.Text.Json.JsonSerializerOptions
+                { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+            // فایل خراب — باید گزارش شود ولی بارگذاری را نکشد
+            File.WriteAllText(Path.Combine(userModems, "broken.json"), "{ not json ");
+            // index.json در پوشه‌ی کاربر — پروفایل نیست و نباید خطا بسازد
+            File.WriteAllText(Path.Combine(userModems, "index.json"), "{}");
+
+            ModemProfileStore.Reload();
+            var got = ModemProfileStore.Get("mci-lt643");
+            Assert(got != null && got.Label!.Fa == "LT643 سفارشی کاربر", "user-dir profile must override built-in by id");
+            Assert(ModemProfileStore.Profiles.Count >= 6, "built-ins must still load alongside user dir; got " + ModemProfileStore.Profiles.Count);
+            Assert(ModemProfileStore.LoadErrors.Any(e => e.File == "broken.json"), "broken user file must be reported in LoadErrors");
+            Assert(!ModemProfileStore.LoadErrors.Any(e => e.File == "index.json"), "index.json must not be treated as a profile");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", null);
+            try { Directory.Delete(dir, true); } catch { }
+            ModemProfileStore.Reload();
+        }
+        return Task.CompletedTask;
+    }
+
+    private static Task StoreIndexParseAndDiff()
+    {
+        string good = "{\"format\":\"netsanj.modem-profile-index\",\"formatVersion\":1,\"profiles\":[" +
+            "{\"id\":\"a-one\",\"file\":\"A.json\",\"profileVersion\":\"1.0.0\",\"sha256\":\"" + new string('a', 64) + "\"}," +
+            "{\"id\":\"b-two\",\"file\":\"B.json\",\"profileVersion\":\"2.1.0\",\"sha256\":\"" + new string('b', 64) + "\"}]}";
+        var entries = ModemProfileStore.ParseIndex(good);
+        Assert(entries != null && entries.Count == 2 && entries[1].ProfileVersion == "2.1.0", "valid index must parse");
+        Assert(ModemProfileStore.ParseIndex("{\"format\":\"other\"}") == null, "wrong format must return null");
+        Assert(ModemProfileStore.ParseIndex("{\"format\":\"netsanj.modem-profile-index\",\"formatVersion\":2,\"profiles\":[]}") == null, "unknown index formatVersion must return null");
+        string badSha = "{\"format\":\"netsanj.modem-profile-index\",\"formatVersion\":1,\"profiles\":[" +
+            "{\"id\":\"a-one\",\"file\":\"A.json\",\"profileVersion\":\"1.0.0\",\"sha256\":\"xyz\"}]}";
+        Assert(ModemProfileStore.ParseIndex(badSha) == null, "bad sha256 must return null");
+        string badFile = "{\"format\":\"netsanj.modem-profile-index\",\"formatVersion\":1,\"profiles\":[" +
+            "{\"id\":\"a-one\",\"file\":\"../evil.json\",\"profileVersion\":\"1.0.0\",\"sha256\":\"" + new string('a', 64) + "\"}]}";
+        Assert(ModemProfileStore.ParseIndex(badFile) == null, "path traversal in file name must return null (بند ۳.۲)");
+
+        var current = new Dictionary<string, string?> { ["a-one"] = "1.0.0" }; // b-two «نصب نیست»
+        var upd = ModemProfileStore.ProfilesToUpdate(entries, id => current.TryGetValue(id, out var v) ? v : null);
+        Assert(upd.Count == 1 && upd[0].Id == "b-two", "only missing/outdated profiles must be selected; got " + upd.Count);
+        return Task.CompletedTask;
+    }
+
+    private static Task StoreLegacyTypeNormalization()
+    {
+        Assert(ModemProfileStore.NormalizeLegacyType("huawei") == "huawei-lte", "huawei → huawei-lte");
+        Assert(ModemProfileStore.NormalizeLegacyType("zte") == "zte-lte", "zte → zte-lte");
+        Assert(ModemProfileStore.NormalizeLegacyType("generic") == "generic", "generic stays");
+        Assert(ModemProfileStore.NormalizeLegacyType("mci-lt643") == "mci-lt643", "mci-lt643 stays");
+        Assert(ModemProfileStore.NormalizeLegacyType("") == "" && ModemProfileStore.NormalizeLegacyType(null) == "", "empty stays empty");
+        Assert(ModemProfileStore.NormalizeLegacyType("auto") == "auto", "auto stays");
+        return Task.CompletedTask;
+    }
+
+    private static async Task StoreUpdateFromLocalServer()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "netsanj-test-" + Guid.NewGuid().ToString("N"));
+        Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", dir);
+        try
+        {
+            string profileJson =
+                "{\"format\":\"netsanj.modem-profile\",\"formatVersion\":1,\"id\":\"test-modem-x\",\"profileVersion\":\"1.0.0\"," +
+                "\"label\":{\"fa\":\"مودم تست\",\"en\":\"Test modem\"},\"technology\":\"other\"," +
+                "\"connection\":{\"transport\":\"http\",\"style\":\"html-scrape\",\"defaultHosts\":[\"192.168.1.1\"],\"defaultPort\":80}," +
+                "\"auth\":{\"method\":\"none\"}," +
+                "\"capabilities\":{\"signal\":false,\"usage\":false,\"devices\":false,\"wan\":false,\"uptime\":false,\"reboot\":false}," +
+                "\"commands\":{}}";
+            byte[] goodBytes = Encoding.UTF8.GetBytes(profileJson);
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            string goodSha = Convert.ToHexString(sha.ComputeHash(goodBytes)).ToLowerInvariant();
+            string indexJson = "{\"format\":\"netsanj.modem-profile-index\",\"formatVersion\":1,\"profiles\":[" +
+                "{\"id\":\"test-modem-x\",\"file\":\"GoodProfile.json\",\"profileVersion\":\"1.0.0\",\"sha256\":\"" + goodSha + "\"}," +
+                "{\"id\":\"test-badsha\",\"file\":\"BadSha.json\",\"profileVersion\":\"1.0.0\",\"sha256\":\"" + new string('0', 64) + "\"}," +
+                "{\"id\":\"test-badcontent\",\"file\":\"BadContent.json\",\"profileVersion\":\"1.0.0\",\"sha256\":\"" +
+                Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes("{ not a profile "))).ToLowerInvariant() + "\"}]}";
+            var files = new Dictionary<string, byte[]>
+            {
+                ["index.json"] = Encoding.UTF8.GetBytes(indexJson),
+                ["GoodProfile.json"] = goodBytes,
+                ["BadSha.json"] = Encoding.UTF8.GetBytes("{}"),
+                ["BadContent.json"] = Encoding.UTF8.GetBytes("{ not a profile ")
+            };
+            await using var srv = new ProfileWebServer(files);
+
+            ModemProfileStore.Reload();
+            var res = await ModemProfileStore.UpdateFromGitHubAsync(null, CancellationToken.None, $"http://127.0.0.1:{srv.Port}/");
+            Assert(res.Ok == false, "partial failure must not report full success");
+            Assert(res.Added == 1, "exactly one valid profile must be added; got " + res.Added);
+            Assert(res.FailedFiles.Contains("BadSha.json") && res.FailedFiles.Contains("BadContent.json"),
+                "bad sha and bad content must both be rejected: " + string.Join(",", res.FailedFiles));
+            Assert(File.Exists(Path.Combine(dir, "modems", "GoodProfile.json")), "valid profile must be saved atomically in user dir");
+            Assert(!File.Exists(Path.Combine(dir, "modems", "BadSha.json")), "bad-sha file must never be saved");
+            Assert(ModemProfileStore.Get("test-modem-x") != null, "saved profile must be loaded into the store after update");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", null);
+            try { Directory.Delete(dir, true); } catch { }
+            ModemProfileStore.Reload();
+        }
+    }
+
+    private static async Task StoreUpdateUnreachableGraceful()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "netsanj-test-" + Guid.NewGuid().ToString("N"));
+        Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", dir);
+        try
+        {
+            // پورت بسته روی loopback — اتصال فوراً رد می‌شود؛ نباید استثنا پرتاب شود
+            var res = await ModemProfileStore.UpdateFromGitHubAsync(null, CancellationToken.None, "http://127.0.0.1:1/");
+            Assert(!res.Ok, "unreachable source must report failure");
+            Assert(res.MessageFa.Contains("دست‌نخورده"), "fa message must say profiles were kept: " + res.MessageFa);
+            Assert(res.MessageEn.Length > 0 && res.MessageFa.Length > 0, "both languages must have a message");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", null);
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    private static async Task GuardedHttpLoopbackPolicy()
+    {
+        // گزارش ۳.۲: loopback به‌صورت پیش‌فرض مسدود است — حتی برای سرور محلی خودمان
+        var files = new Dictionary<string, byte[]> { ["hello"] = Encoding.UTF8.GetBytes("world") };
+        await using var srv = new ProfileWebServer(files);
+
+        using var strict = GuardedModemHttp.CreateClient(2500);   // پیش‌فرض برنامه
+        bool blocked = false;
+        try
+        {
+            using var resp = await GuardedModemHttp.SendWithPolicyAsync(strict,
+                new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{srv.Port}/hello"), false, 3, CancellationToken.None);
+        }
+        catch (Exception) { blocked = true; }
+        Assert(blocked, "loopback target must be blocked by default (سیاست مقصد — ۳.۲)");
+
+        // فقط با opt-in صریح (مخصوص تست) باز می‌شود
+        using var testing = GuardedModemHttp.CreateClient(2500, allowLoopbackForTesting: true);
+        using var ok = await GuardedModemHttp.SendWithPolicyAsync(testing,
+            new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{srv.Port}/hello"), true, 3, CancellationToken.None);
+        Assert((int)ok.StatusCode == 200, "explicit opt-in must reach the local test server; got " + (int)ok.StatusCode);
+    }
+
+    private static async Task GuardedHttpRedirectAndPublicBlocked()
+    {
+        // سرور محلی: /redirect-public → 302 به example.com (عمومی)؛ /redirect-ok → 302 به /hello؛ /hello → 200
+        var files = new Dictionary<string, byte[]> { ["hello"] = Encoding.UTF8.GetBytes("world") };
+        var redirects = new Dictionary<string, string>
+        {
+            ["redirect-public"] = "http://example.com/steal",
+            ["redirect-ok"] = "/hello"
+        };
+        await using var srv = new ProfileWebServer(files, redirects);
+
+        using var client = GuardedModemHttp.CreateClient(2500, allowLoopbackForTesting: true);
+
+        // ۱) مقصد عمومی در همان درخواست اول — پیش از هر اتصالی رد می‌شود (آفلاین هم قطعی است)
+        bool publicBlocked = false;
+        try
+        {
+            using var resp = await GuardedModemHttp.SendWithPolicyAsync(client,
+                new HttpRequestMessage(HttpMethod.Get, "http://example.com/"), true, 3, CancellationToken.None);
+        }
+        catch (ModemTargetPolicyException) { publicBlocked = true; }
+        Assert(publicBlocked, "public host must be rejected before any connection (۳.۲)");
+
+        // ۲) Redirect به مقصد عمومی — کل درخواست رد می‌شود (اعتبارسنجی دوباره‌ی هر پرش)
+        bool redirectBlocked = false;
+        try
+        {
+            using var resp = await GuardedModemHttp.SendWithPolicyAsync(client,
+                new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{srv.Port}/redirect-public"), true, 3, CancellationToken.None);
+        }
+        catch (ModemTargetPolicyException) { redirectBlocked = true; }
+        Assert(redirectBlocked, "redirect to a public host must be rejected (۳.۲)");
+
+        // ۳) Redirect به مقصد مجاز — دنبال می‌شود
+        using var followed = await GuardedModemHttp.SendWithPolicyAsync(client,
+            new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{srv.Port}/redirect-ok"), true, 3, CancellationToken.None);
+        Assert((int)followed.StatusCode == 200, "redirect to an allowed target must be followed; got " + (int)followed.StatusCode);
+    }
+
+    private static Task ResolverRedactionAndControlChars()
+    {
+        // گزارش ۳.۶: راز کوتاه هم باید حذف شود (قبلاً طول کمتر از ۳ نادیده گرفته می‌شد)
+        var vars = new Dictionary<string, string?>
+        {
+            ["password"] = "xy9",     // کوتاه — قبلاً ردکت نمی‌شد
+            ["tan"] = "9981",         // نام حساس نیست؛ فقط با فهرست صریح حساس می‌شود
+            ["username"] = "admin"
+        };
+        string log1 = VariableResolver.RedactSecrets("ورود با xy9 انجام شد", vars);
+        Assert(!log1.Contains("xy9") && log1.Contains("***"), "short password must be redacted: " + log1);
+
+        string log2 = VariableResolver.RedactSecrets("کد 9981 و کاربر admin", vars, new[] { "tan" });
+        Assert(!log2.Contains("9981") && log2.Contains("admin"), "explicitly declared sensitive var must be redacted; non-sensitive kept: " + log2);
+        // بدون فهرست صریح، «tan» حساس نیست — رفتار باید صریح و قابل پیش‌بینی باشد
+        string log3 = VariableResolver.RedactSecrets("کد 9981", vars);
+        Assert(log3.Contains("9981"), "without explicit declaration, non-sensitive name is kept (قانون صریح)");
+
+        // نویسه‌ی کنترلی غیر از CR/LF در هدر هم باید رد شود
+        vars["bad"] = "a\u0001b";
+        var h = VariableResolver.Resolve("{bad}", vars, VariableContext.Header);
+        Assert(!h.Ok, "control character in header variable must be rejected (۳.۶)");
+        // تشخیص نام حساس
+        Assert(VariableResolver.IsSensitiveName("password") && VariableResolver.IsSensitiveName("sess_stok") &&
+               VariableResolver.IsSensitiveName("api_key"), "sensitive name heuristic");
+        Assert(!VariableResolver.IsSensitiveName("username") && !VariableResolver.IsSensitiveName("host"), "non-sensitive names");
+        return Task.CompletedTask;
+    }
+
+    private static Task ValidatorPortAndExtractRules()
+    {
+        // ۳.۷: پورت پیش‌فرض خارج از فهرست مجاز
+        var p = LoadShipped("LT643.json");
+        p.Connection!.DefaultPort = 9999;
+        var errs = ModemProfileValidator.Validate(p);
+        Assert(errs.Any(e => e.Path == "connection.defaultPort" && !e.IsWarning), "port outside allowed list must be rejected (۳.۲/۳.۷)");
+        p.Connection.DefaultPort = 80;
+        Assert(!ModemProfileValidator.HasErrors(ModemProfileValidator.Validate(p)), "port 80 is allowed — profile valid again");
+
+        // ۳.۷: استخراج با نام رزروشده
+        string jsonReserved = """
+        {"format":"netsanj.modem-profile","formatVersion":1,"id":"t-reserved","profileVersion":"1.0.0",
+         "label":{"fa":"تست","en":"Test"},"technology":"lte",
+         "connection":{"transport":"http","style":"form-html","defaultHosts":["192.168.1.1"],"defaultPort":80},
+         "auth":{"method":"form-session","login":{"totalTimeoutMs":5000,"steps":[
+           {"id":"s1","request":{"method":"GET","path":"/a"},"extract":{"password":{"from":"body","xmlTag":"pw"}}}]}},
+         "capabilities":{"signal":false,"usage":false,"devices":false,"wan":false,"uptime":false,"reboot":false},
+         "commands":{}}
+        """;
+        var pr = ModemProfileJson.Parse(jsonReserved);
+        Assert(pr != null, "reserved json must parse");
+        var er = ModemProfileValidator.Validate(pr);
+        Assert(er.Any(e => e.Path.Contains("extract.password") && !e.IsWarning), "extract into reserved name must be rejected (۳.۷)");
+
+        // ۳.۷: بازتعریف متغیر استخراج‌شده در دو مرحله
+        string jsonRedefine = """
+        {"format":"netsanj.modem-profile","formatVersion":1,"id":"t-redefine","profileVersion":"1.0.0",
+         "label":{"fa":"تست","en":"Test"},"technology":"lte",
+         "connection":{"transport":"http","style":"form-html","defaultHosts":["192.168.1.1"],"defaultPort":80},
+         "auth":{"method":"form-session","login":{"totalTimeoutMs":5000,"steps":[
+           {"id":"s1","request":{"method":"GET","path":"/a"},"extract":{"st":{"from":"body","xmlTag":"st"}}},
+           {"id":"s2","request":{"method":"GET","path":"/b"},"extract":{"st":{"from":"body","xmlTag":"st2"}}}]}},
+         "capabilities":{"signal":false,"usage":false,"devices":false,"wan":false,"uptime":false,"reboot":false},
+         "commands":{}}
+        """;
+        var pd = ModemProfileJson.Parse(jsonRedefine);
+        Assert(pd != null, "redefine json must parse");
+        var ed = ModemProfileValidator.Validate(pd);
+        Assert(ed.Any(e => !e.IsWarning && e.En.Contains("redefin")), "redefining an extracted variable must be rejected (۳.۷)");
+
+        // ۳.۶: sensitiveVars نامعتبر
+        var ps = LoadShipped("LT643.json");
+        ps.Auth!.SensitiveVars = new List<string> { "okName", "1bad" };
+        var es = ModemProfileValidator.Validate(ps);
+        Assert(es.Any(e => e.Path.StartsWith("auth.sensitiveVars") && !e.IsWarning), "invalid sensitiveVars name must be rejected");
+        return Task.CompletedTask;
+    }
+
+    private static Task StoreIndexDuplicatesAndVersionMessage()
+    {
+        string E(string id, string file) =>
+            "{\"id\":\"" + id + "\",\"file\":\"" + file + "\",\"profileVersion\":\"1.0.0\",\"sha256\":\"" + new string('a', 64) + "\"}";
+        string idx = "{\"format\":\"netsanj.modem-profile-index\",\"formatVersion\":1,\"profiles\":[";
+
+        // شناسه‌ی تکراری → کل فهرست رد
+        string dupId = idx + E("same-id", "A.json") + "," + E("same-id", "B.json") + "]}";
+        Assert(ModemProfileStore.TryParseIndex(dupId, out string fa1, out _) == null, "duplicate id must reject the whole index (۳.۸)");
+        Assert(fa1.Contains("تکراری"), "message must say duplicate: " + fa1);
+
+        // نام فایل تکراری → کل فهرست رد
+        string dupFile = idx + E("one-a", "A.json") + "," + E("two-b", "A.json") + "]}";
+        Assert(ModemProfileStore.TryParseIndex(dupFile, out string fa2, out _) == null, "duplicate file must reject the whole index (۳.۸)");
+        Assert(fa2.Contains("تکراری"), "message must say duplicate: " + fa2);
+
+        // نسخه‌ی قالب ناشناخته → پیام روشن
+        string badVer = "{\"format\":\"netsanj.modem-profile-index\",\"formatVersion\":2,\"profiles\":[]}";
+        Assert(ModemProfileStore.TryParseIndex(badVer, out string fa3, out string en3) == null, "unknown formatVersion must be rejected");
+        Assert(fa3.Contains("پشتیبانی نمی‌شود") && en3.Contains("not supported"), "clear bilingual message required: " + fa3);
+
+        // مسیر خارج از پوشه (../) → رد
+        string traversal = idx + E("ok-id", "../evil.json") + "]}";
+        Assert(ModemProfileStore.TryParseIndex(traversal, out _, out _) == null, "path traversal in file name must be rejected (۳.۸)");
+
+        // فهرست سالم → قبول
+        string good = idx + E("one-a", "A.json") + "," + E("two-b", "B.json") + "]}";
+        var okList = ModemProfileStore.TryParseIndex(good, out _, out _);
+        Assert(okList != null && okList.Count == 2, "healthy index must still parse");
+        return Task.CompletedTask;
+    }
+
+    /// <summary>سرور HTTP کوچک مسیرمحور برای تست «دریافت پروفایل از گیتهاب» و سیاست مقصد — بدون وابستگی</summary>
+    private sealed class ProfileWebServer : IAsyncDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly Dictionary<string, byte[]> _files;
+        private readonly Dictionary<string, string>? _redirects;
+        private readonly CancellationTokenSource _cts = new();
+        public int Port { get; }
+
+        public ProfileWebServer(Dictionary<string, byte[]> files, Dictionary<string, string>? redirects = null)
+        {
+            _files = files;
+            _redirects = redirects;
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _ = Task.Run(Loop);
+        }
+
+        private async Task Loop()
+        {
+            while (!_cts.IsCancellationRequested)
+            {
+                TcpClient c;
+                try { c = await _listener.AcceptTcpClientAsync(_cts.Token); }
+                catch { break; }
+                _ = Task.Run(() => Serve(c));
+            }
+        }
+
+        private async Task Serve(TcpClient client)
+        {
+            using (client)
+            {
+                try
+                {
+                    var s = client.GetStream();
+                    var buf = new byte[8192];
+                    int n = await s.ReadAsync(buf, _cts.Token);
+                    if (n <= 0) return;
+                    string req = Encoding.ASCII.GetString(buf, 0, n);
+                    var parts = req.Split(' ');
+                    string path = parts.Length >= 2 ? parts[1].TrimStart('/') : "";
+                    if (_redirects != null && _redirects.TryGetValue(path, out string? location))
+                    {
+                        string rhead = "HTTP/1.1 302 Found\r\nLocation: " + location +
+                            "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        await s.WriteAsync(Encoding.ASCII.GetBytes(rhead), _cts.Token);
+                        await s.FlushAsync(_cts.Token);
+                        return;
+                    }
+                    byte[] body = _files.TryGetValue(path, out var b) ? b : Array.Empty<byte>();
+                    string head = "HTTP/1.1 " + (body.Length > 0 ? "200 OK" : "404 Not Found") +
+                        "\r\nContent-Length: " + body.Length + "\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
+                    await s.WriteAsync(Encoding.ASCII.GetBytes(head), _cts.Token);
+                    if (body.Length > 0) await s.WriteAsync(body, _cts.Token);
+                    await s.FlushAsync(_cts.Token);
+                }
+                catch { }
+            }
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            _cts.Cancel();
+            try { _listener.Stop(); } catch { }
+            return ValueTask.CompletedTask;
+        }
     }
 
     // ───────────── Geo parsers ─────────────

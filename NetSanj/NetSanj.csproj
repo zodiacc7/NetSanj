@@ -9,8 +9,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>NetSanj</AssemblyName>
     <RootNamespace>NetSanj</RootNamespace>
-    <!-- NuGet SemVer prerelease uses a hyphen; release tag remains v1.6.3.pre. -->
-    <Version>1.7.0-pre.1</Version>
+    <!-- NuGet SemVer prerelease uses a hyphen; release tag remains v2.0.0.pre.1-style. -->
+    <Version>2.0.0-pre.1</Version>
     <Authors>NetSanj</Authors>
     <Product>نت‌سنج</Product>
     <Description>پایش کیفیت اتصال اینترنت — بین‌الملل، داخلی و فیلترشکن</Description>
@@ -40,6 +40,11 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="NetSanj.Tests" />
+  </ItemGroup>
+
+  <!-- ───── پروفایل‌های مودم (استاندارد NMP-1) — از پوشه‌ی رسمی مخزن profiles/modems کنار برنامه کپی می‌شوند ───── -->
+  <ItemGroup>
+    <Content Include="..\profiles\modems\*.json" Link="modems\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,140 @@
+{
+  "format": "netsanj.modem-profile",
+  "formatVersion": 1,
+  "id": "huawei-lte",
+  "profileVersion": "1.0.0",
+  "label": { "fa": "Huawei LTE (رابط وب)", "en": "Huawei LTE (web API)" },
+  "vendor": "Huawei",
+  "model": "HiLink LTE modems (E3372/E8372/B-series …)",
+  "notes": {
+    "fa": "رابط وب HiLink: نشست با GET /api/webserver/SesTokInfo (کوکی SessionID + توکن TokInfo) و خواندن سیگنال از /api/device/signal. پیاده‌سازی فعلی نت‌سنج از مسیر عمومی/با احراز هویت پایه استفاده می‌کند و ورود کامل HiLink در فاز «موتور HTTP» استاندارد فعال می‌شود. فرمان reboot برای این مودم در نسخه‌ی فعلی نت‌سنج پیاده‌سازی نشده است.",
+    "en": "HiLink web API: session via GET /api/webserver/SesTokInfo (SessionID cookie + TokInfo token) and signal from /api/device/signal. The current NetSanj build uses the generic/basic-auth path; full HiLink login arrives with the HTTP engine phase. The reboot command is not implemented for this modem in the current build."
+  },
+  "technology": "lte",
+  "technologyDetail": { "api": "HiLink", "defaultGateway": "192.168.8.1" },
+  "x-vendor-doc": "https://blog.idorobots.org/entries/hacking-huawei-e3372-hilink..html",
+
+  "match": {
+    "priority": 30,
+    "probes": [
+      {
+        "confidence": "strong",
+        "http": { "method": "GET", "path": "/api/device/information", "expect": { "bodyContains": "<response" } }
+      },
+      {
+        "confidence": "medium",
+        "http": { "method": "GET", "path": "/api/device/signal", "expect": { "bodyContains": "rsrp" } }
+      },
+      { "confidence": "weak", "gatewayHint": ["192.168.8.1", "192.168.1.1"] }
+    ]
+  },
+
+  "connection": {
+    "transport": "http",
+    "style": "huawei-xml",
+    "defaultHosts": ["192.168.8.1", "192.168.1.1"],
+    "defaultPort": 80,
+    "tls": { "mode": "off", "acceptSelfSigned": true },
+    "timeoutMs": 2500,
+    "defaultHeaders": { "User-Agent": "NetSanj" }
+  },
+
+  "auth": {
+    "method": "token-header",
+    "credentials": {
+      "required": false,
+      "transform": "none",
+      "usernameHint": { "fa": "معمولاً admin", "en": "usually admin" },
+      "passwordHint": { "fa": "رمز پنل وب مودم (در صورت فعال بودن)", "en": "web UI password (if login is enabled)" }
+    },
+    "login": {
+      "totalTimeoutMs": 10000,
+      "steps": [
+        {
+          "id": "tokens",
+          "timeoutMs": 3000,
+          "request": { "method": "GET", "path": "/api/webserver/SesTokInfo" },
+          "extract": {
+            "sesInfo": { "from": "body", "xmlTag": "SesInfo" },
+            "tokInfo": { "from": "body", "xmlTag": "TokInfo" }
+          }
+        }
+      ]
+    },
+    "session": {
+      "type": "cookie+header",
+      "headers": { "Cookie": "{sesInfo}", "__RequestVerificationToken": "{tokInfo}" },
+      "ttlMinutes": 10,
+      "expiredWhen": { "bodyLooksLikeLoginPage": true }
+    }
+  },
+
+  "capabilities": {
+    "signal": true,
+    "usage": false,
+    "devices": false,
+    "wan": true,
+    "uptime": true,
+    "reboot": false
+  },
+
+  "commands": {
+    "info": {
+      "request": { "method": "GET", "path": "/api/device/information" },
+      "parse": { "type": "xml" },
+      "map": {
+        "model":     { "from": "DeviceName" },
+        "firmware":  { "from": "SoftwareVersion" },
+        "uptimeSec": { "from": "uptime", "transform": ["num"] }
+      }
+    },
+    "signal": {
+      "request": { "method": "GET", "path": "/api/device/signal" },
+      "parse": { "type": "xml" },
+      "map": {
+        "rsrp":     { "from": "rsrp", "transform": ["num", "stripUnit"] },
+        "rsrq":     { "from": "rsrq", "transform": ["num", "stripUnit"] },
+        "sinr":     { "from": "sinr", "transform": ["num", "stripUnit"] },
+        "rssi":     { "from": "rssi", "transform": ["num", "stripUnit"] },
+        "band":     { "from": "band", "transform": ["bandLabel"] }
+      }
+    },
+    "wan": {
+      "request": { "method": "GET", "path": "/api/monitoring/status" },
+      "parse": { "type": "xml" },
+      "map": {
+        "wanIp":     { "from": "WanIPAddress" },
+        "networkType": { "from": "CurrentNetworkType" }
+      }
+    }
+  },
+
+  "metrics": {
+    "rsrp": { "type": "number", "unit": "dBm", "direction": "higher-is-better", "nullBehavior": "unknown",
+              "technologies": ["lte"], "minValid": -140, "maxValid": -44,
+              "quality": { "excellent": -80, "good": -90, "fair": -100 } },
+    "rsrq": { "type": "number", "unit": "dB", "direction": "higher-is-better", "nullBehavior": "unknown",
+              "technologies": ["lte"], "minValid": -20, "maxValid": -3,
+              "quality": { "excellent": -10, "good": -15, "fair": -20 } },
+    "sinr": { "type": "number", "unit": "dB", "direction": "higher-is-better", "nullBehavior": "unknown",
+              "technologies": ["lte"], "minValid": -23, "maxValid": 40,
+              "quality": { "excellent": 20, "good": 13, "fair": 3 } }
+  },
+
+  "safety": {
+    "forbiddenRequestPatterns": ["RestoreDefault", "FactoryReset", "factory-reset"]
+  },
+
+  "errors": {
+    "wrongPassword": { "fa": "نام کاربری یا رمز پنل مودم اشتباه است", "en": "Wrong modem web UI username or password" },
+    "sessionExpired": { "fa": "نشست مودم منقضی شد", "en": "Modem session expired" }
+  },
+
+  "ui": {
+    "settingsFields": [],
+    "notes": {
+      "fa": "بسیاری از مودم‌های Huawei بدون ورود هم /api/device/signal را می‌دهند؛ در این حالت نام کاربری/رمز لازم نیست.",
+      "en": "Many Huawei modems serve /api/device/signal without login; in that case no username/password is needed."
+    }
+  }
+}

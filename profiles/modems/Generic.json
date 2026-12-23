@@ -1,0 +1,100 @@
+{
+  "format": "netsanj.modem-profile",
+  "formatVersion": 1,
+  "id": "generic",
+  "profileVersion": "1.0.0",
+  "label": { "fa": "عمومی (HTML)", "en": "Generic (HTML)" },
+  "vendor": "",
+  "model": "مودم ناشناخته — خواندن صفحه‌ی HTML با الگوهای متداول",
+  "notes": {
+    "fa": "همان مسیر عمومی فعلی نت‌سنج: صفحه‌های متداول مودم (/ و status.html و …) خوانده می‌شوند و RSRP/درصد سیگنال/اطلاعات با الگوهای متداول استخراج می‌شود. برای مودم‌های بدون پروفایل اختصاصی. ریبوت خودکار فقط برای مودم‌های MCI پیاده‌سازی شده و این پروفایل آن را ندارد.",
+    "en": "The current generic NetSanj path: common modem pages (/, status.html, …) are read and RSRP/signal percent/info are extracted with common patterns. For modems without a dedicated profile. Auto-reboot is implemented for MCI modems only and is not part of this profile."
+  },
+  "technology": "other",
+
+  "match": {
+    "priority": 90,
+    "probes": [
+      {
+        "confidence": "weak",
+        "http": { "method": "GET", "path": "/", "expect": { "status": 200 } }
+      }
+    ]
+  },
+
+  "connection": {
+    "transport": "http",
+    "style": "html-scrape",
+    "defaultHosts": ["192.168.1.1", "192.168.0.1", "192.168.8.1", "192.168.100.1"],
+    "defaultPort": 80,
+    "tls": { "mode": "off", "acceptSelfSigned": true },
+    "timeoutMs": 2500,
+    "defaultHeaders": { "User-Agent": "NetSanj" }
+  },
+
+  "auth": {
+    "method": "basic",
+    "credentials": {
+      "required": false,
+      "transform": "none",
+      "usernameHint": { "fa": "اختیاری — اگر صفحه‌ی مودم رمز دارد", "en": "optional — if the modem page requires login" },
+      "passwordHint": { "fa": "اختیاری", "en": "optional" }
+    }
+  },
+
+  "capabilities": {
+    "signal": true,
+    "usage": false,
+    "devices": false,
+    "wan": false,
+    "uptime": true,
+    "reboot": false
+  },
+
+  "commands": {
+    "info": {
+      "variants": [
+        { "request": { "method": "GET", "path": "/" } },
+        { "request": { "method": "GET", "path": "/status.html" } },
+        { "request": { "method": "GET", "path": "/index.html" } }
+      ],
+      "parse": { "type": "kv" },
+      "map": {
+        "model": { "from": "Device Name" },
+        "uptimeSec": { "from": "Uptime", "transform": ["uptimeTextToSec"] }
+      }
+    },
+    "signal": {
+      "variants": [
+        { "request": { "method": "GET", "path": "/" } },
+        { "request": { "method": "GET", "path": "/status.html" } },
+        { "request": { "method": "GET", "path": "/cgi-bin/luci" } }
+      ],
+      "parse": { "type": "kv" },
+      "map": {
+        "rsrp": { "from": "RSRP", "transform": ["num", "stripUnit"] },
+        "rssi": { "from": "Signal Strength", "transform": ["num", "stripUnit"] }
+      }
+    }
+  },
+
+  "safety": {
+    "forbiddenRequestPatterns": ["RestoreDefault", "FactoryReset", "factory-reset"]
+  },
+
+  "errors": {
+    "unreachable": { "fa": "صفحه‌ی وب مودم در دسترس نیست", "en": "The modem web page is unreachable" }
+  },
+
+  "ui": {
+    "settingsFields": [
+      {
+        "key": "customStatusPath",
+        "label": { "fa": "مسیر سفارشی صفحه‌ی وضعیت", "en": "Custom status page path" },
+        "type": "text",
+        "default": "",
+        "hint": { "fa": "خالی = تلاش مسیرهای متداول", "en": "empty = try common paths" }
+      }
+    ]
+  }
+}

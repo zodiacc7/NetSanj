@@ -1,0 +1,318 @@
+{
+  "format": "netsanj.modem-profile",
+  "formatVersion": 1,
+  "id": "mci-lt643",
+  "profileVersion": "1.1.0",
+  "label": { "fa": "MCI LT643 (EG3013TW)", "en": "MCI LT643 (EG3013TW)" },
+  "vendor": "MCI",
+  "model": "LT643 / EG3013TW — firmware B7243QT 3.1.4 (GCT GDM7243QT, lighttpd)",
+  "notes": {
+    "fa": "مودم TD-LTE ایران‌سل. رمز ورود معمولاً پشت دستگاه است. پس از ۳ تلاش ناموفق، مودم ۳ دقیقه قفل می‌شود. رابط وب CGI+XML است و POSTها هدر X-Stok می‌خواهند.",
+    "en": "MCI TD-LTE modem. The password is usually on the device label. The modem locks for 3 minutes after 3 failed attempts. The web UI is CGI+XML; POSTs require the X-Stok header."
+  },
+  "technology": "lte",
+  "technologyDetail": { "lteCategory": "TD-LTE", "defaultGateway": "192.168.0.1" },
+
+  "match": {
+    "priority": 20,
+    "probes": [
+      {
+        "confidence": "strong",
+        "http": {
+          "method": "GET",
+          "path": "/cgi-bin/topicons.cgi?Command=getTopIcons",
+          "expect": { "status": 200, "bodyContains": "<xml" }
+        }
+      },
+      {
+        "confidence": "strong",
+        "http": {
+          "method": "GET",
+          "path": "/",
+          "expect": { "bodyRegex": "EG3013TW|LT643|getLoginStok" }
+        }
+      },
+      { "confidence": "weak", "gatewayHint": ["192.168.0.1"] }
+    ],
+    "excludeIf": [
+      { "http": { "method": "GET", "path": "/", "expect": { "bodyContains": "HA6400" } } }
+    ]
+  },
+
+  "connection": {
+    "transport": "http",
+    "style": "cgi-xml",
+    "defaultHosts": ["192.168.0.1", "192.168.1.1", "192.168.8.1"],
+    "defaultPort": 80,
+    "tls": { "mode": "prefer", "acceptSelfSigned": true },
+    "timeoutMs": 2500,
+    "defaultHeaders": { "User-Agent": "NetSanj" }
+  },
+
+  "auth": {
+    "method": "form-session",
+    "credentials": {
+      "required": true,
+      "transform": "none",
+      "usernameHint": { "fa": "معمولاً admin", "en": "usually admin" },
+      "passwordHint": { "fa": "معمولاً پشت دستگاه یا admin", "en": "usually on the device label, or admin" }
+    },
+    "login": {
+      "totalTimeoutMs": 20000,
+      "steps": [
+        {
+          "id": "loginInit",
+          "timeoutMs": 3000,
+          "request": {
+            "method": "GET",
+            "path": "/cgi-bin/login.cgi?Command=getLoginInit",
+            "headers": { "Referer": "{base}/Login.html", "X-Requested-With": "XMLHttpRequest" }
+          },
+          "extract": { "lockState": { "from": "body", "xmlTag": "GetLoginInitState" } },
+          "branches": [
+            { "when": { "var": "lockState", "equals": "1" }, "fail": "lockedOut" }
+          ]
+        },
+        {
+          "id": "loginStok",
+          "timeoutMs": 3000,
+          "request": {
+            "method": "GET",
+            "path": "/cgi-bin/login.cgi?Command=getLoginStok",
+            "headers": { "Referer": "{base}/Login.html", "X-Requested-With": "XMLHttpRequest" }
+          },
+          "extract": { "loginStok": { "from": "body", "xmlTag": "login_stok" } }
+        },
+        {
+          "id": "check",
+          "timeoutMs": 4000,
+          "request": {
+            "method": "POST",
+            "path": "/cgi-bin/login.cgi",
+            "body": "Command=setUserCheck&input_URN={username}&rand_PWD={password}",
+            "contentType": "application/x-www-form-urlencoded",
+            "headers": {
+              "X-Stok": "{loginStok}",
+              "Referer": "{base}/Login.html",
+              "X-Requested-With": "XMLHttpRequest"
+            }
+          },
+          "extract": { "state": { "from": "body", "xmlTag": "state" } },
+          "branches": [
+            { "when": { "var": "state", "equals": "2" }, "then": "logoutAllusers", "delayMs": 1200 },
+            { "when": { "var": "state", "equals": "4" }, "fail": "wrongPassword" },
+            { "when": { "var": "state", "equals": "3" }, "fail": "adminBusy" },
+            { "when": { "var": "state", "notIn": ["1", "2"] }, "fail": "loginRejected" }
+          ]
+        },
+        {
+          "id": "logoutAllusers",
+          "timeoutMs": 4000,
+          "request": {
+            "method": "POST",
+            "path": "/cgi-bin/login.cgi",
+            "body": "Command=logoutAllusers&input_URN={username}&rand_PWD={password}",
+            "contentType": "application/x-www-form-urlencoded",
+            "headers": {
+              "X-Stok": "{loginStok}",
+              "Referer": "{base}/Login.html",
+              "X-Requested-With": "XMLHttpRequest"
+            }
+          },
+          "branches": [
+            { "when": { "var": "state", "exists": true }, "retry": "check", "maxRetries": 2, "delayMs": 1200 }
+          ]
+        },
+        {
+          "id": "finish",
+          "timeoutMs": 4000,
+          "request": {
+            "method": "POST",
+            "path": "/cgi-bin/login.cgi",
+            "body": "Command=setLOGINvalue&input_URN={username}&rand_PWD={password}",
+            "contentType": "application/x-www-form-urlencoded",
+            "headers": {
+              "X-Stok": "{loginStok}",
+              "Referer": "{base}/Login.html",
+              "X-Requested-With": "XMLHttpRequest"
+            }
+          },
+          "extract": { "finalState": { "from": "body", "xmlTag": "state" } },
+          "branches": [
+            { "when": { "var": "finalState", "notIn": ["", "1"] }, "fail": "loginRejected" }
+          ]
+        },
+        {
+          "id": "sessStok",
+          "optional": true,
+          "timeoutMs": 3000,
+          "request": {
+            "method": "GET",
+            "path": "/cgi-bin/maintenance.cgi?Command=getSessinStok",
+            "headers": { "Referer": "{base}/overview.html" }
+          },
+          "extract": { "sessStok": { "from": "body", "xmlTag": "sess_stok" } }
+        }
+      ]
+    },
+    "session": {
+      "type": "cookie+header",
+      "cookieNames": ["session_id"],
+      "headers": { "X-Stok": "{sessStok}" },
+      "ttlMinutes": 8,
+      "expiredWhen": { "bodyLooksLikeLoginPage": true }
+    },
+    "lockout": {
+      "maxFailures": 3,
+      "lockMinutes": 3,
+      "note": {
+        "fa": "مودم پس از ۳ تلاش ناموفق ۳ دقیقه قفل می‌شود؛ برنامه ۵ دقیقه صبر می‌کند تا قفل طولانی‌تر نشود.",
+        "en": "The device locks for 3 minutes after 3 failed attempts; the app waits 5 minutes to avoid extending the lock."
+      }
+    }
+  },
+
+  "capabilities": {
+    "signal": true,
+    "usage": true,
+    "devices": true,
+    "wan": true,
+    "uptime": true,
+    "reboot": true
+  },
+
+  "commands": {
+    "info": {
+      "request": {
+        "method": "GET",
+        "path": "/cgi-bin/systeminfo.cgi?Command=GetSetting",
+        "headers": { "Referer": "{base}/overview.html" }
+      },
+      "parse": { "type": "xml" },
+      "map": {
+        "model":     { "from": "product_model" },
+        "firmware":  { "from": "fw_version" },
+        "serial":    { "from": "serial_number" },
+        "uptimeSec": { "from": "uptime", "transform": ["uptimeTextToSec"] }
+      }
+    },
+    "signal": {
+      "request": {
+        "method": "GET",
+        "path": "/cgi-bin/wirelessstatus.cgi?Command=GetWireless",
+        "headers": { "Referer": "{base}/overview.html" }
+      },
+      "parse": { "type": "xml" },
+      "map": {
+        "rsrp":     { "from": "rsrp", "transform": ["num", "stripUnit"] },
+        "rsrq":     { "from": "rsrq", "transform": ["num", "stripUnit"] },
+        "sinr":     { "from": "sinr", "transform": ["num"] },
+        "band":     { "from": "band", "transform": ["bandLabel"] },
+        "earfcn":   { "from": "earfcn", "transform": ["num"] },
+        "cellId":   { "from": "cell_id" },
+        "operator": { "from": "plmn", "transform": ["plmnToOperator"] },
+        "networkType": { "from": "network_type" }
+      }
+    },
+    "usage": {
+      "request": {
+        "method": "GET",
+        "path": "/cgi-bin/net_statistics.cgi?Command=getNetStat",
+        "headers": { "Referer": "{base}/overview.html" }
+      },
+      "parse": { "type": "xml" },
+      "map": {
+        "rxBytes": { "from": "rx_volume", "transform": ["unitToBytes"] },
+        "txBytes": { "from": "tx_volume", "transform": ["unitToBytes"] },
+        "period":  { "from": "month" }
+      }
+    },
+    "devices": {
+      "request": {
+        "method": "GET",
+        "path": "/cgi-bin/dhcpcliinfo.cgi?Command=getDhcpList",
+        "headers": { "Referer": "{base}/overview.html" }
+      },
+      "parse": { "type": "xml", "root": "clilist" },
+      "map": { "deviceCount": { "from": "count(clilist)", "transform": ["num"] } }
+    },
+    "wan": {
+      "request": {
+        "method": "GET",
+        "path": "/cgi-bin/pdn_info.cgi?Command=getPDNInfo",
+        "headers": { "Referer": "{base}/overview.html" }
+      },
+      "parse": { "type": "xml" },
+      "map": {
+        "wanIp": { "from": "wan_ip" },
+        "dns":   { "from": "dns1" }
+      }
+    },
+    "reboot": {
+      "dangerous": true,
+      "request": {
+        "method": "POST",
+        "path": "/cgi-bin/systemreboot.cgi",
+        "body": "Command=Reset",
+        "contentType": "application/x-www-form-urlencoded",
+        "headers": {
+          "X-Stok": "{sessStok}",
+          "Referer": "{base}/system_reboot.html",
+          "X-Requested-With": "XMLHttpRequest"
+        }
+      },
+      "confirm": {
+        "indeterminateWhen": [ { "transportError": true } ],
+        "rejectedWhen": [
+          { "bodyLooksLikeLoginPage": true, "reason": "sessionExpired" },
+          { "httpStatusNotIn": [200, 204, 302], "reason": "httpError" }
+        ],
+        "succeededWhen": [ { "httpStatusIn": [200, 204, 302] } ]
+      },
+      "verify": [
+        { "strategy": "gateway-cycle", "timeoutSec": 180, "expectDrop": true },
+        { "strategy": "uptime-drop" },
+        { "strategy": "internet-recovery" }
+      ],
+      "verifyMode": "any",
+      "onIndeterminate": "block-resend-until-resolved",
+      "pendingTimeoutSec": 900,
+      "minIntervalSec": 300
+    }
+  },
+
+  "metrics": {
+    "rsrp": { "type": "number", "unit": "dBm", "direction": "higher-is-better", "nullBehavior": "unknown",
+              "technologies": ["lte"], "minValid": -140, "maxValid": -44,
+              "quality": { "excellent": -80, "good": -90, "fair": -100 } },
+    "rsrq": { "type": "number", "unit": "dB", "direction": "higher-is-better", "nullBehavior": "unknown",
+              "technologies": ["lte"], "minValid": -20, "maxValid": -3,
+              "quality": { "excellent": -10, "good": -15, "fair": -20 } },
+    "sinr": { "type": "number", "unit": "dB", "direction": "higher-is-better", "nullBehavior": "unknown",
+              "technologies": ["lte"], "minValid": -23, "maxValid": 40,
+              "quality": { "excellent": 20, "good": 13, "fair": 3 } }
+  },
+
+  "safety": {
+    "forbiddenRequestPatterns": ["RestoreDefault", "FactoryReset", "factory-reset"],
+    "commandPolicy": {
+      "reboot": { "requireConfirm": true, "dryRunSupported": true, "minIntervalSec": 300 }
+    }
+  },
+
+  "errors": {
+    "wrongPassword": { "fa": "رمز مودم اشتباه است (مودم بعد از ۳ تلاش ناموفق، ۳ دقیقه قفل می‌شود)", "en": "Wrong modem password (the device locks 3 minutes after 3 failed attempts)" },
+    "userBusy": { "fa": "کاربر دیگری از صفحه‌ی مودم استفاده می‌کند و خروجش نپذیرفته شد", "en": "Another user is using the modem UI and could not be logged out" },
+    "adminBusy": { "fa": "یک ادمین از قبل وارد شده است", "en": "An admin is already logged in" },
+    "sessionExpired": { "fa": "نشست مودم منقضی شد؛ دوباره وارد می‌شویم", "en": "Modem session expired; logging in again" },
+    "lockedOut": { "fa": "مودم در حالت قفل ورود است؛ چند دقیقه صبر کنید", "en": "The modem login is locked out; wait a few minutes" }
+  },
+
+  "ui": {
+    "settingsFields": [],
+    "notes": {
+      "fa": "ریبوت فقط با فرمان نرم‌افزاری Command=Reset انجام می‌شود؛ بازنشانی کارخانه (RestoreDefault) عمداً در فهرست ممنوعه است.",
+      "en": "Reboot is performed only via the soft Command=Reset; factory reset (RestoreDefault) is deliberately on the forbidden list."
+    }
+  }
+}
