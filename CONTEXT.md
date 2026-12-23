@@ -384,3 +384,9 @@ WAN، دستگاه‌ها و مهم: `net_statistics` روی HA6400 هم هست 
 - انتشار با اجرای دستی Workflow: `gh workflow run release.yml --ref main -f version=2.0.0.pre.1` — run ‏51424897401 موفق (تست‌ها + Portable + Light + SHA256 + ساخت Release).
 - Release: v2.0.0.pre.1 — Pre-release، تگ روی 43d4b58 (سر main)، دارای NetSanj-Portable.exe (~۶۶MB) و NetSanj-Light.exe (~۱٫۱MB) و SHA256SUMS.txt؛ بدنه‌ی فارسی کامل درج شد.
 - Latest همچنان v1.6.1 (پایدار)؛ v1.7.0-pre.1 و v1.6.2-pre دست‌نخورده. تست سخت‌افزاری مودم واقعی (LT643/HA6400) هنوز انجام نشده — طبق گفته‌ی کاربر جداگانه انجام می‌شود.
+
+
+## به‌روزرسانی ۲۰۲۶-۱۲-۲۳ — درخواست ۸ تغییر + نسخه‌ی 2.0.0.pre.2
+- پروفایل‌ها: هیچ پروفایلی داخل برنامه نیست (حذف Content از csproj)؛ Reload فقط پوشه‌ی کاربر؛ FetchIndexAsync فقط index.json (با labelFa/labelEn اضافه‌شده به index.json)؛ DownloadProfileAsync/EnsureProfileAsync فقط یک پروفایل؛ حذف UpdateFromGitHubAsync و دکمه‌ی «دریافت از گیتهاب»؛ ProfileIdFor(model,vendor)؛ Vendor در ModemStats + برچسب‌گذاری Huawei/ZTE در ReadModemAsync.
+- UI: فهرست نوع مودم از ایندکس گیتهاب (آفلاین → فهرست ثابت)؛ انتخاب دستی → دانلود همان یکی (با محافظ _populatingModemTypes)؛ auto → دانلود پروفایل شناسایی‌شده (یک‌بار/نشست، خنک‌سازی ۵ دقیقه)؛ نمایش تطبیقی SignalPathPanel/AutoRebootPanel بر اساس نوع مودم؛ دکمه‌ی ریبوت دستی با تأیید MessageBox (پیش‌فرض انصراف) + ثبت در تاریخچه/history.csv؛ AlignModemValues (فا=راست‌چین، en=چپ‌چین برای RSRP/RSRQ/SINR/Band/گیت‌وی/آپلینک)؛ LblBandNet و همه‌ی رشته‌های hardcode → Lang + Lang.ModemNote برای یادداشت‌های NetCore؛ جدول «سایر اطلاعات مودم» (BuildModemInfoTable، ردیف راه‌راه، بدون IMEI/سریال).
+- نسخه: 2.0.0.pre.2 (csproj/Lang/release.yml)؛ ۱۱۲ تست ثبت‌شده؛ پاسخ: docs/modem-profile/REPORT5-RESPONSE.md. انتشار با اجرای دستی Workflow پس از ادغام PR #14 (دستور صریح کاربر).

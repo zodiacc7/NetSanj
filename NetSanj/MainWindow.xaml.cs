@@ -45,6 +45,12 @@ public partial class MainWindow : Window
 
     private readonly ObservableCollection<HistoryRow> _history = new();
 
+    // ── پروفایل‌های مودم (بندهای ۱–۳): فقط فهرست از گیتهاب؛ دانلود تکی هنگام نیاز ──
+    private List<ProfileIndexEntry>? _modemIndex;                       // فهرست دریافت‌شده از گیتهاب (فقط فهرست، بدون پروفایل)
+    private bool _populatingModemTypes;                               // محافظ: بازسازی فهرست نباید دانلود دستی را فعال کند
+    private readonly HashSet<string> _profileDownloadsTried = new(StringComparer.OrdinalIgnoreCase);
+    private DateTime _profileDownloadCooldown = DateTime.MinValue;
+
     public MainWindow()
     {
         InitializeComponent();
@@ -73,6 +79,7 @@ public partial class MainWindow : Window
             StyleProxyType();
             DataPathBox.Text = SettingsStore.Dir;
             if (!_started) BeginMonitoring();
+            _ = RefreshModemTypesFromGitHubAsync();     // فقط فهرست مودم‌ها (بند ۳) — بدون دانلود پروفایل
         };
 
         // خلاصه ۲۴ ساعته هر ۳۰ ثانیه تازه می‌شود (بدون هیچ درخواست شبکه)
@@ -175,6 +182,13 @@ public partial class MainWindow : Window
         LblModemUser.Text = Lang.LblModemUser;
         LblModemPass.Text = Lang.LblModemPass;
         LblSignalPath.Text = Lang.LblSignalPath;
+        LblBand.Text = Lang.LblBandNet;                 // بند ۷: در انگلیسی فارسی نماند
+        LblModemInfo.Text = Lang.LblModemInfo;          // بند ۸: جدول سایر اطلاعات
+        LblManualReboot.Text = Lang.ManualRebootBtn;    // بند ۵
+        BtnManualReboot.Content = Lang.ManualRebootBtn;
+        ManualRebootHint.Text = Lang.ManualRebootHint;
+        AlignModemValues();                             // بند ۶: اعداد زیر برچسب خودشان
+        UpdateManualRebootState();
         SignalHistoryCheck.Content = Lang.SigHistory;
         ModemHttpsCheck.Content = Lang.SigHttps;
         if (_last != null) RenderLocal(_last);
@@ -223,7 +237,6 @@ public partial class MainWindow : Window
         LocalCheck.Content = Lang.ModemMonitorEnableLbl;
         LblModemType.Text = Lang.ModemTypeLbl;
         ModemTypeHint.Text = Lang.ModemTypeHint;
-        BtnProfilesUpdate.Content = Lang.ProfilesUpdateBtn;
         BtnProfilesOpen.Content = Lang.ProfilesOpenBtn;
         PopulateModemTypes();
         UpdateModemUiState();
@@ -611,33 +624,79 @@ public partial class MainWindow : Window
 
     // ═══════════════════ پایش مودم — کلید اصلی و زیرمجموعه‌ها ═══════════════════
 
-    /// <summary>گزینه‌های نوع مودم — برچسب‌ها دوزبانه‌اند و با تغییر زبان دوباره ساخته می‌شوند</summary>
+    /// <summary>گزینه‌های نوع مودم — اگر فهرست گیتهاب رسیده باشد از همان ساخته می‌شود (فقط فهرست، بدون دانلود)؛
+    /// وگرنه فهرست داخلیِ ثابت به کار می‌رود. برچسب‌ها دوزبانه‌اند و با تغییر زبان دوباره ساخته می‌شوند.</summary>
     private void PopulateModemTypes()
     {
         string current = (_settings.ModemType ?? "").Trim();
-        ModemProfileStore.Reload();
+        _populatingModemTypes = true;
+        try
+        {
+        ModemProfileStore.Reload();   // فقط پوشه‌ی کاربر — هیچ پروفایلی داخل برنامه نیست
         ModemTypeBox.Items.Clear();
         void Add(string tag, string label) =>
             ModemTypeBox.Items.Add(new ComboBoxItem { Content = label, Tag = tag });
-        // برچسب هر نوع از پروفایل مربوط خوانده می‌شود (داده‌محور — استاندارد NMP-1)؛ اگر پروفایل
-        // در دسترس نباشد متن ثابت قبلی به کار می‌رود. «برچسب‌های اجرایی» همان‌های قبلی می‌مانند
-        // تا موتور فعلی پایش مودم بدون تغییر کار کند (مهاجرت کامل = فاز بعدی، پس از تست واقعی).
+        // برچسب از پروفایلِ دانلودشده (اگر هست)، سپس برچسب فهرست گیتهاب، سپس متن ثابت
         string LabelOf(string profileId, string fallback)
         {
             string l = ModemProfileStore.Get(profileId)?.LabelText(Lang.IsFa) ?? "";
-            return l.Length > 0 ? l : fallback;
+            if (l.Length > 0) return l;
+            var entry = _modemIndex?.FirstOrDefault(e => string.Equals(e.Id, profileId, StringComparison.OrdinalIgnoreCase));
+            if (entry != null)
+            {
+                l = entry.Label(Lang.IsFa);
+                if (l.Length > 0) return l;
+            }
+            return fallback;
         }
         Add("", Lang.ModemTypeNone);
         Add("auto", Lang.ModemTypeAuto);
-        Add("mci-lt643", LabelOf("mci-lt643", Lang.ModemTypeLt643));
-        Add("mci-ha6400", LabelOf("mci-ha6400", Lang.ModemTypeHa6400));
-        Add("huawei", LabelOf("huawei-lte", Lang.ModemTypeHuawei));
-        Add("zte", LabelOf("zte-lte", Lang.ModemTypeZte));
-        Add("generic", LabelOf("generic", Lang.ModemTypeGeneric));
+        if (_modemIndex is { Count: > 0 })
+        {
+            // فهرست رسمی گیتهاب (index.json) — «برنامه فقط لیست مودم‌ها را از گیتهاب بگیره» (بند ۳)
+            bool hasGeneric = false;
+            foreach (var e in _modemIndex)
+            {
+                Add(e.Id, LabelOf(e.Id, e.Label(Lang.IsFa)));
+                if (string.Equals(e.Id, "generic", StringComparison.OrdinalIgnoreCase)) hasGeneric = true;
+            }
+            if (!hasGeneric) Add("generic", LabelOf("generic", Lang.ModemTypeGeneric));
+        }
+        else
+        {
+            // فهرست داخلی — فقط وقتی فهرست گیتهاب هنوز نرسیده (آفلاین)
+            Add("mci-lt643", LabelOf("mci-lt643", Lang.ModemTypeLt643));
+            Add("mci-ha6400", LabelOf("mci-ha6400", Lang.ModemTypeHa6400));
+            Add("huawei", LabelOf("huawei-lte", Lang.ModemTypeHuawei));
+            Add("zte", LabelOf("zte-lte", Lang.ModemTypeZte));
+            Add("generic", LabelOf("generic", Lang.ModemTypeGeneric));
+        }
         ModemTypeBox.SelectedIndex = 1; // auto — پیش‌فرضِ ایمن برای مقادیر ناشناخته
         foreach (ComboBoxItem it in ModemTypeBox.Items)
             if ((it.Tag?.ToString() ?? "") == current) { ModemTypeBox.SelectedItem = it; break; }
         UpdateProfilesStatusText();
+        }
+        finally { _populatingModemTypes = false; }
+    }
+
+    /// <summary>دریافت «فقط فهرست» مودم‌ها از گیتهاب (بند ۳) — هیچ پروفایلی دانلود نمی‌شود؛ خطا = فهرست داخلی می‌ماند</summary>
+    private async Task RefreshModemTypesFromGitHubAsync()
+    {
+        try
+        {
+            var (entries, errFa, errEn) = await Task.Run(() => ModemProfileStore.FetchIndexAsync(_settings)).ConfigureAwait(true);
+            if (entries != null)
+            {
+                _modemIndex = entries;
+                PopulateModemTypes();   // بازسازی از فهرست تازه + حفظ انتخاب فعلی
+                ApplyModemSettingsVisibility();
+            }
+            else
+            {
+                ProfilesStatus.Text = Lang.ProfilesListFailed;
+            }
+        }
+        catch { ProfilesStatus.Text = Lang.ProfilesListFailed; }
     }
 
     /// <summary>وضعیت بارگذاری پروفایل‌ها (استاندارد NMP-1) — تعداد + خطاهای احتمالی</summary>
@@ -651,30 +710,65 @@ public partial class MainWindow : Window
         catch { }
     }
 
-    /// <summary>دریافت پروفایل‌ها از پوشه‌ی رسمی گیتهاب — ناموفق بودن یعنی پروفایل‌های فعلی می‌مانند</summary>
-    private async void BtnProfilesUpdate_Click(object sender, RoutedEventArgs e)
+    /// <summary>دانلود «فقط همان یک پروفایل» انتخاب‌شده‌ی دستی (بند ۲) — در پس‌زمینه؛ نتیجه در وضعیت پروفایل‌ها</summary>
+    private async Task DownloadManualProfileAsync(string typeTag)
     {
-        string keep = SelectedModemTypeTag();
-        BtnProfilesUpdate.IsEnabled = false;
-        ProfilesStatus.Text = Lang.ProfilesUpdating;
+        string profileId = ModemProfileStore.NormalizeLegacyType(typeTag);
+        if (profileId.Length == 0 || profileId == "auto") return;
+        ProfilesStatus.Text = Lang.ProfilesListFetching;
         try
         {
-            var res = await System.Threading.Tasks.Task.Run(() =>
-                ModemProfileStore.UpdateFromGitHubAsync(_settings)).ConfigureAwait(true);
-            PopulateModemTypes(); // برچسب‌ها/پروفایل‌های تازه + حفظ انتخاب
-            foreach (ComboBoxItem it in ModemTypeBox.Items)
-                if ((it.Tag?.ToString() ?? "") == keep) { ModemTypeBox.SelectedItem = it; break; }
-            string msg = Lang.IsFa ? res.MessageFa : res.MessageEn;
-            ProfilesStatus.Text = msg + " — " +
-                Lang.ProfilesStatusText(ModemProfileStore.Profiles.Count, ModemProfileStore.LoadErrors.Count);
+            var res = await Task.Run(() => ModemProfileStore.EnsureProfileAsync(profileId, _settings)).ConfigureAwait(true);
+            ProfilesStatus.Text = res.Ok && (res.Added > 0 || res.Updated > 0)
+                ? Lang.ProfileManualDownloaded(ModemProfileStore.Get(profileId)?.LabelText(Lang.IsFa) ?? profileId)
+                : (Lang.IsFa ? res.MessageFa : res.MessageEn);
+            PopulateModemTypes();   // برچسب تازه از پروفایل دانلودشده
+            ApplyModemSettingsVisibility();
+        }
+        catch { ProfilesStatus.Text = Lang.ProfilesListFailed; }
+    }
+
+    /// <summary>تشخیص خودکار (بند ۱): مدل/برند مودم شناسایی‌شده → دانلود «فقط همان یک پروفایل» — یک بار در هر نشست</summary>
+    private void MaybeAutoDownloadDetectedProfile(Snapshot s)
+    {
+        try
+        {
+            if (!_settings.ModemMonitoringActive) return;
+            string typeTag = SelectedModemTypeTag();
+            if (typeTag != "auto") return;                       // انتخاب دستی → فقط همان (بند ۲)
+            string id = ModemProfileStore.ProfileIdFor(s.Modem?.Model, s.Modem?.Vendor);
+            if (id.Length == 0) return;                          // ناشناخته → هیچ دانلودی
+            if (DateTime.Now < _profileDownloadCooldown) return;
+            if (!_profileDownloadsTried.Add(id)) return;         // در همین نشست قبلاً تلاش شده
+            _ = AutoDownloadDetectedProfileAsync(id);
+        }
+        catch { }
+    }
+
+    private async Task AutoDownloadDetectedProfileAsync(string profileId)
+    {
+        try
+        {
+            var res = await Task.Run(() => ModemProfileStore.EnsureProfileAsync(profileId, _settings)).ConfigureAwait(true);
+            if (res.Ok)
+            {
+                ProfilesStatus.Text = Lang.ProfileAutoDownloaded(ModemProfileStore.Get(profileId)?.LabelText(Lang.IsFa) ?? profileId);
+                PopulateModemTypes();
+                ApplyModemSettingsVisibility();
+            }
+            else
+            {
+                // شبکه/فهرست نبود — چند دقیقه بعد دوباره اجازه‌ی تلاش بده
+                _profileDownloadsTried.Remove(profileId);
+                _profileDownloadCooldown = DateTime.Now.AddMinutes(5);
+                ProfilesStatus.Text = Lang.ProfileAutoDownloadFailed;
+            }
         }
         catch
         {
-            ProfilesStatus.Text = Lang.IsFa
-                ? "دریافت از گیتهاب ممکن نشد — پروفایل‌های فعلی دست‌نخورده ماندند"
-                : "Could not fetch from GitHub — existing profiles were kept unchanged";
+            _profileDownloadsTried.Remove(profileId);
+            _profileDownloadCooldown = DateTime.Now.AddMinutes(5);
         }
-        finally { BtnProfilesUpdate.IsEnabled = true; }
     }
 
     private void BtnProfilesOpen_Click(object sender, RoutedEventArgs e)
@@ -703,6 +797,21 @@ public partial class MainWindow : Window
         bool showTab = monitoring && typeSelected;                 // تب فقط با فعال بودن + انتخاب نوع
         TabLocalItem.Visibility = showTab ? Visibility.Visible : Visibility.Collapsed;
         if (!showTab && TabLocalItem.IsSelected) Tabs.SelectedIndex = 0;   // تب پنهان نباید انتخاب‌شده بماند
+        ApplyModemSettingsVisibility();                            // بند ۴: تنظیمات زیرین با نوع مودم عوض می‌شوند
+    }
+
+    /// <summary>بند ۴: نمایش/عدم نمایش تنظیمات زیرین پایش مودم بر اساس نوع مودم انتخاب‌شده (و مدل شناسایی‌شده)</summary>
+    private void ApplyModemSettingsVisibility()
+    {
+        string tag = SelectedModemTypeTag();
+        bool mci = tag is "mci-lt643" or "mci-ha6400";
+        bool auto = tag == "auto";
+        // مسیر API سیگنال برای MCI لازم نیست — درایور اختصاصی خودش سیگنال را می‌خواند
+        bool mciDetected = _last?.Modem?.MciDetected == true;
+        SignalPathPanel.Visibility = mci || (auto && mciDetected) ? Visibility.Collapsed : Visibility.Visible;
+        // ریبوت خودکار مخصوص مودم‌های MCI است — برای Huawei/ZTE/عمومی نمایش داده نمی‌شود
+        AutoRebootPanel.Visibility = (mci || auto) ? Visibility.Visible : Visibility.Collapsed;
+        UpdateManualRebootState();
     }
 
     private void LocalToggle_Changed(object sender, RoutedEventArgs e)
@@ -717,8 +826,12 @@ public partial class MainWindow : Window
         if (_settings == null) return;
         if (ModemTypeBox.SelectedItem is ComboBoxItem it)
         {
-            _settings.ModemType = it.Tag?.ToString() ?? "";
+            string tag = it.Tag?.ToString() ?? "";
+            _settings.ModemType = tag;
             UpdateModemUiState();
+            // بند ۲: در انتخاب دستی فقط «همان یک پروفایل» دانلود می‌شود (auto → تشخیص خودکار هنگام پایش)
+            if (!_populatingModemTypes && tag.Length > 0 && tag != "auto")
+                _ = DownloadManualProfileAsync(tag);
         }
     }
 
@@ -869,14 +982,14 @@ public partial class MainWindow : Window
         ModemPageText.Text = local switch
         {
             null => "",
-            { Enabled: false, Error.Length: > 0 } => local.Error,
-            { ModemPageReachable: false, ModemReachable: true } => local.ModemPageNote.Length > 0 ? local.ModemPageNote : Lang.LocalModemNoPage,
-            { ModemPageReachable: false, ModemReachable: false } when local.GatewayIp.Length > 0 => local.Error.Length > 0 ? local.Error : Lang.LocalNoAdapter,
+            { Enabled: false, Error.Length: > 0 } => Lang.ModemNote(local.Error),
+            { ModemPageReachable: false, ModemReachable: true } => local.ModemPageNote.Length > 0 ? Lang.ModemNote(local.ModemPageNote) : Lang.LocalModemNoPage,
+            { ModemPageReachable: false, ModemReachable: false } when local.GatewayIp.Length > 0 => local.Error.Length > 0 ? Lang.ModemNote(local.Error) : Lang.LocalNoAdapter,
             { Error: "گیت‌وی/آداپتور فعال پیدا نشد" } => Lang.LocalNoAdapter,
             _ => local.InterfaceName
         };
         if (local != null && local.Error.Length > 0 && !local.ModemReachable && local.GatewayIp.Length > 0)
-            ModemPageText.Text = local.Error;
+            ModemPageText.Text = Lang.ModemNote(local.Error);
 
         // ── لایه ۲: سیگنال ──
         if (sig == null || !sig.Enabled)
@@ -909,7 +1022,7 @@ public partial class MainWindow : Window
             else
             {
                 SignalBar.Width = 0;
-                SignalDetailText.Text = sig.Note.Length > 0 ? sig.Note : Lang.LocalNone;
+                SignalDetailText.Text = sig.Note.Length > 0 ? Lang.ModemNote(sig.Note) : Lang.LocalNone;
             }
         }
 
@@ -944,6 +1057,9 @@ public partial class MainWindow : Window
         CauseText.Foreground = new SolidColorBrush(causeColor);
 
         RenderSignalCard(s);
+        UpdateManualRebootState();                       // بند ۵: فعال بودن دکمه‌ی ریبوت دستی
+        MaybeAutoDownloadDetectedProfile(s);              // بند ۱: تشخیص خودکار → دانلود همان یک پروفایل
+        ApplyModemSettingsVisibility();                   // بند ۴: auto + MCI شناسایی‌شده
     }
 
     /// <summary>کارت «کیفیت سیگنال»: نوارها، RSRP/RSRQ/SINR، باند، تشخیص کیفیت و نمودار روند</summary>
@@ -990,7 +1106,7 @@ public partial class MainWindow : Window
         // هشدار امنیتی درایور MCI (رمز روی HTTP)
         if (!string.IsNullOrEmpty(s.Modem?.SecurityNote))
             SignalSourceText.Text = (SignalSourceText.Text + "  ⚠").Trim();
-        SignalSourceText.ToolTip = s.Modem?.SecurityNote.Length > 0 ? s.Modem.SecurityNote : null;
+        SignalSourceText.ToolTip = s.Modem?.SecurityNote.Length > 0 ? Lang.ModemNote(s.Modem.SecurityNote) : null;
 
         // ── حکم کیفیت ──
         double sinr = lte?.Sinr ?? double.NaN;
@@ -1014,30 +1130,90 @@ public partial class MainWindow : Window
         }
         else
         {
-            string why = s.Local?.Error.Length > 0 == true ? s.Local!.Error
-                : s.Local == null || !s.Local.Enabled ? "تست مودم خاموش است"
+            string why = s.Local?.Error.Length > 0 == true ? Lang.ModemNote(s.Local!.Error)
+                : s.Local == null || !s.Local.Enabled ? Lang.ModemTestOff
                 : Lang.SigNoData;
             SignalQualityText.Text = why;
             SignalQualityText.Foreground = new SolidColorBrush(Color.FromRgb(0x93, 0xA0, 0xB4));
         }
 
-        // ── اطلاعات مودم ──
-        var parts = new List<string>();
-        if (!string.IsNullOrEmpty(s.Modem?.Model)) parts.Add("مدل: " + s.Modem!.Model);
-        if (!string.IsNullOrEmpty(s.Modem?.Firmware)) parts.Add("فرم‌ور: " + s.Modem!.Firmware);
-        if (!string.IsNullOrEmpty(s.Modem?.Uptime)) parts.Add("روشن: " + s.Modem!.Uptime);
-        if (!string.IsNullOrEmpty(s.Modem?.WanIp)) parts.Add("WAN: " + s.Modem!.WanIp);
-        if (s.Modem?.ConnectedDevices is int dc && dc >= 0) parts.Add($"دستگاه: {dc}");
-        if (hasLte && lte!.SignalPct >= 0) parts.Add($"قدرت: {lte.SignalPct}%");
-        if (!string.IsNullOrEmpty(s.Modem?.Scc)) parts.Add(s.Modem!.Scc);
-        if (!string.IsNullOrEmpty(s.Modem?.RadioExtra)) parts.Add(s.Modem!.RadioExtra);
-        if (s.Modem is { MonthGb: >= 0 } && !double.IsNaN(s.Modem.MonthGb))
-            parts.Add($"مصرف ماه (مودم): {s.Modem.MonthGb:0.##} GB");
-        if (s.Modem is { DlRate: >= 0 } && !double.IsNaN(s.Modem.DlRate) && s.Modem.DlRate > 0)
-            parts.Add($"اکنون ↓ {FmtRate(s.Modem.DlRate)} / ↑ {FmtRate(s.Modem.UlRate)}");
-        ModemInfoText.Text = string.Join("  ·  ", parts);
+        // ── سایر اطلاعات مودم — جدول شکیل (بند ۸) ──
+        BuildModemInfoTable(s, lte);
 
         DrawSignalTrend(s.SignalHistory);
+    }
+
+    /// <summary>بند ۸: جدول دوشتونیِ «سایر اطلاعات مودم» — ردیف‌های خالی حذف می‌شوند و برچسب‌ها دوزبانه‌اند (بند ۷)</summary>
+    private void BuildModemInfoTable(Snapshot s, LinkSignal? lte)
+    {
+        ModemInfoRows.Children.Clear();
+        var rows = new List<(string Label, string Value)>();
+        var m = s.Modem;
+        if (m != null)
+        {
+            if (!string.IsNullOrWhiteSpace(m.Model)) rows.Add((Lang.InfoModel, m.Model));
+            if (!string.IsNullOrWhiteSpace(m.Firmware)) rows.Add((Lang.InfoFirmware, m.Firmware));
+            if (!string.IsNullOrWhiteSpace(m.LteFirmware)) rows.Add((Lang.InfoLteFirmware, m.LteFirmware));
+            if (!string.IsNullOrWhiteSpace(m.Uptime)) rows.Add((Lang.InfoUptime, m.Uptime));
+            if (!string.IsNullOrWhiteSpace(m.LteUptime)) rows.Add((Lang.InfoLteUptime, m.LteUptime));
+            if (!string.IsNullOrWhiteSpace(m.WanIp)) rows.Add((Lang.InfoWanIp, m.WanIp));
+            if (!string.IsNullOrWhiteSpace(m.Dns)) rows.Add((Lang.InfoDns, m.Dns));
+            if (m.ConnectedDevices >= 0) rows.Add((Lang.InfoDevices, m.ConnectedDevices.ToString()));
+            if (!string.IsNullOrWhiteSpace(m.Plmn)) rows.Add((Lang.InfoPlmn, m.Plmn));
+            if (!string.IsNullOrWhiteSpace(m.UeState)) rows.Add((Lang.InfoUeState, m.UeState));
+            if (!string.IsNullOrWhiteSpace(m.SupportedBands)) rows.Add((Lang.InfoBands, m.SupportedBands));
+            if (!string.IsNullOrWhiteSpace(m.Scc)) rows.Add((Lang.InfoCa, m.Scc));
+            if (!string.IsNullOrWhiteSpace(m.RadioExtra)) rows.Add((Lang.InfoRadio, m.RadioExtra));
+            if (m.MonthGb >= 0 && !double.IsNaN(m.MonthGb)) rows.Add((Lang.InfoMonthUse, $"{m.MonthGb:0.##} GB"));
+            if (m.DlRate >= 0 && !double.IsNaN(m.DlRate) && m.DlRate > 0)
+                rows.Add((Lang.InfoNowRate, $"↓ {FmtRate(m.DlRate)}  ·  ↑ {FmtRate(m.UlRate)}"));
+        }
+        if (lte is { SignalPct: >= 0 }) rows.Add((Lang.InfoSignalPower, $"{lte.SignalPct}%"));
+
+        ModemInfoCard.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (rows.Count == 0) return;
+
+        bool fa = Lang.IsFa;
+        var valAlign = fa ? TextAlignment.Right : TextAlignment.Left;
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var (label, value) = rows[i];
+            var row = new Grid { Margin = new Thickness(0, 3, 0, 3) };
+            if (i % 2 == 1)
+            {
+                row.Background = new SolidColorBrush(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF));
+                row.Margin = new Thickness(0, 1, 0, 1);
+            }
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3, GridUnitType.Star) });
+
+            var lbl = new TextBlock
+            {
+                Text = label,
+                Style = (Style)FindResource("Muted"),
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(0, 0, 8, 0),
+                TextAlignment = fa ? TextAlignment.Right : TextAlignment.Left,
+            };
+            var val = new TextBlock
+            {
+                Text = value,
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                FlowDirection = System.Windows.FlowDirection.LeftToRight,
+                TextAlignment = valAlign,   // بند ۶: مقادیر لاتین زیر برچسب خودشان می‌مانند
+                ToolTip = value,
+            };
+            Grid.SetColumn(lbl, 0);
+            Grid.SetColumn(val, 1);
+            row.Children.Add(lbl);
+            row.Children.Add(val);
+            ModemInfoRows.Children.Add(row);
+        }
     }
 
     private static void FillBars(Border[] bars, int on, Color color)
@@ -1146,6 +1322,100 @@ public partial class MainWindow : Window
         >= 35 => Lang.LocalSignalFair,
         _ => Lang.LocalSignalBad
     };
+
+    /// <summary>بند ۶: در فارسی (راست‌به‌چپ) مقادیر باید زیر برچسب خودشان بایستند؛ در انگلیسی چپ‌چین</summary>
+    private void AlignModemValues()
+    {
+        var a = Lang.IsFa ? TextAlignment.Right : TextAlignment.Left;
+        foreach (var tb in new[] { RsrpText, RsrqText, SinrText, BandText, GatewayIpText, GatewayPingText, ModemPageText, UplinkText, UplinkDetailText })
+            tb.TextAlignment = a;
+    }
+
+    // ═══════════════════ ریبوت دستی مودم (بند ۵) ═══════════════════
+
+    /// <summary>ریبوت دستی فقط وقتی ممکن است که پایش مودم فعال، مودم MCI (انتخابی یا شناسایی‌شده) و اطلاعات ورود تنظیم شده باشد</summary>
+    private bool ManualRebootAvailable()
+    {
+        try
+        {
+            if (!_settings.ModemMonitoringActive) return false;
+            string tag = SelectedModemTypeTag();
+            bool mciType = tag is "mci-lt643" or "mci-ha6400";
+            bool mciDetected = _last?.Modem?.MciDetected == true;
+            if (!(mciType || (tag == "auto" && mciDetected))) return false;
+            return !string.IsNullOrWhiteSpace(_settings.ModemLoginUser) && !string.IsNullOrEmpty(_settings.ModemLoginPass);
+        }
+        catch { return false; }
+    }
+
+    private void UpdateManualRebootState()
+    {
+        bool can = ManualRebootAvailable();
+        BtnManualReboot.IsEnabled = can;
+        BtnManualReboot.ToolTip = can ? null : Lang.ManualRebootUnavailable;
+        ManualRebootHint.Text = can ? Lang.ManualRebootHint : Lang.ManualRebootUnavailable;
+    }
+
+    private async void BtnManualReboot_Click(object sender, RoutedEventArgs e)
+    {
+        if (!ManualRebootAvailable())
+        {
+            FooterText.Text = Lang.ManualRebootUnavailable;
+            return;
+        }
+        string host = !string.IsNullOrWhiteSpace(_settings.GatewayOverride)
+            ? _settings.GatewayOverride.Trim()
+            : _last?.Local?.GatewayIp ?? "";
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            FooterText.Text = Lang.ManualRebootNoHost;
+            return;
+        }
+        // نیاز به تأیید (بند ۵) — پیش‌فرض روی «انصراف» است
+        var confirm = System.Windows.MessageBox.Show(Lang.ManualRebootConfirmBody, Lang.ManualRebootConfirmTitle,
+            MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
+        if (confirm != MessageBoxResult.OK) return;
+
+        BtnManualReboot.IsEnabled = false;
+        FooterText.Text = Lang.ManualRebootRunning;
+        try
+        {
+            var (outcome, note) = await Task.Run(() => LocalNet.RebootMciAsync(
+                host, _settings.GatewayHttpPort, _settings.ModemLoginUser, _settings.ModemLoginPass,
+                Math.Max(2500, _settings.TimeoutMs), _settings.ModemHttpsFirst));
+            AddManualRebootHistory(outcome);   // ثبت در گزارش/تاریخچه (بند ۵)
+            FooterText.Text = Lang.ManualRebootEvent(Lang.RebootOutcomeText(outcome)) +
+                              (note.Length > 0 ? " — " + Lang.ModemNote(note) : "");
+            UpdateAutoRebootStatus();
+        }
+        catch (Exception ex)
+        {
+            FooterText.Text = Lang.ErrorTitle + ": " + ex.GetType().Name;
+        }
+        finally
+        {
+            UpdateManualRebootState();
+        }
+    }
+
+    /// <summary>ثبت ریبوت دستی در گزارش — هم فهرست تاریخچه و هم فایل history.csv</summary>
+    private void AddManualRebootHistory(RebootOutcome outcome)
+    {
+        var now = DateTime.Now;
+        var row = new HistoryRow
+        {
+            Date = now.ToString("yyyy-MM-dd"),
+            Time = now.ToString("HH:mm:ss"),
+            Event = Lang.ManualRebootEvent(Lang.RebootOutcomeText(outcome)),
+            Duration = "",
+            IsBad = outcome is RebootOutcome.Rejected or RebootOutcome.NotSent,
+            IsWarn = outcome == RebootOutcome.Indeterminate,
+        };
+        _history.Insert(0, row);
+        while (_history.Count > 300) _history.RemoveAt(_history.Count - 1);
+        EmptyHistoryText.Visibility = Visibility.Collapsed;
+        AppendHistoryCsv(row);
+    }
 
     private string StatusTextOf(Snapshot s)
     {

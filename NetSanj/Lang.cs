@@ -354,15 +354,24 @@ public static class Lang
     public static string ResetSettingsBody => T("همه تنظیمات به مقادیر پیش‌فرض برمی‌گردد. تاریخچه پاک نمی‌شود.", "All settings return to defaults. History is kept.");
     public static string ResetDone => T("تنظیمات به پیش‌فرض برگشت", "Settings were reset");
     public static string DataPathLbl => T("محل ذخیره تنظیمات و تاریخچه", "Settings and history are stored in");
-    public static string AppVersion => "2.0.0.pre.1";
+    public static string AppVersion => "2.0.0.pre.2";
 
     // ───────────── پایش مودم (تنظیمات) ─────────────
     public static string ModemMonitorSection => T("پایش مودم", "Modem monitoring");
     public static string ModemMonitorEnableLbl => T("فعال‌سازی پایش مودم", "Enable modem monitoring");
     public static string ModemTypeLbl => T("نوع مودم", "Modem type");
     public static string ModemTypeHint => T(
-        "با فعال بودن پایش مودم و انتخاب نوع مودم، تب «مودم و خانه» نمایش داده می‌شود و سایر تنظیمات مودم زیرمجموعه‌ی همین بخش‌اند. موتور اجرای کامل پروفایل‌ها (استاندارد NMP-1) در فاز بعدی فعال می‌شود.",
-        "When modem monitoring is enabled and a modem type is selected, the “Modem & Home” tab is shown and the other modem settings live under this section. The full profile execution engine (NMP-1 standard) arrives in the next phase.");
+        "با فعال بودن پایش مودم و انتخاب نوع مودم، تب «مودم و خانه» نمایش داده می‌شود و سایر تنظیمات مودم زیرمجموعه‌ی همین بخش‌اند. هیچ پروفایلی داخل برنامه نیست — فهرست مودم‌ها از گیتهاب گرفته می‌شود و در هر لحظه فقط پروفایلِ مودمِ شناسایی/انتخاب‌شده دانلود می‌شود.",
+        "When modem monitoring is enabled and a modem type is selected, the “Modem & Home” tab is shown and the other modem settings live under this section. No profile is bundled inside the app — the modem list is fetched from GitHub and only the detected/selected modem's profile is downloaded.");
+    public static string ProfilesListFetching => T("در حال دریافت فهرست مودم‌ها از گیتهاب…", "Fetching the modem list from GitHub…");
+    public static string ProfilesListFailed => T("فهرست مودم‌ها از گیتهاب دریافت نشد — فهرست داخلی نمایش داده می‌شود (پروفایلی دانلود نمی‌شود).",
+        "Could not fetch the modem list from GitHub — showing the built-in list (nothing is downloaded).");
+    public static string ProfileAutoDownloaded(string label) => T($"پروفایل مودم شناسایی‌شده «{label}» دانلود شد (فقط همین یک).",
+        $"The detected modem profile '{label}' was downloaded (only this one).");
+    public static string ProfileAutoDownloadFailed => T("دانلود پروفایل مودم شناسایی‌شده ممکن نشد — بعداً دوباره تلاش می‌شود.",
+        "Could not download the detected modem profile — it will be retried later.");
+    public static string ProfileManualDownloaded(string label) => T($"پروفایل «{label}» دانلود شد (فقط همین یک).",
+        $"Profile '{label}' was downloaded (only this one).");
     public static string ModemTypeNone => T("انتخاب نشده (بدون مودم)", "Not selected (no modem)");
     public static string ModemTypeAuto => T("تشخیص خودکار", "Auto-detect");
     public static string ModemTypeLt643 => "MCI LT643 (EG3013TW)";
@@ -372,14 +381,12 @@ public static class Lang
     public static string ModemTypeGeneric => T("سایر (عمومی)", "Other (generic)");
 
     // ───────────── پروفایل‌های مودم (استاندارد NMP-1) ─────────────
-    public static string ProfilesUpdateBtn => T("دریافت پروفایل‌ها از گیتهاب", "Get profiles from GitHub");
     public static string ProfilesOpenBtn => T("پوشه‌ی پروفایل‌ها", "Profiles folder");
-    public static string ProfilesUpdating => T("در حال دریافت از گیتهاب…", "Fetching from GitHub…");
     public static string ProfilesStatusText(int count, int errors) => errors > 0
-        ? T($"{count} پروفایل مودم بارگذاری شد — {errors} فایل نامعتبر رد شد",
-            $"{count} modem profiles loaded — {errors} invalid file(s) rejected")
-        : T($"{count} پروفایل مودم بارگذاری شد (استاندارد NMP-1 — پوشه‌ی گیتهاب: profiles/modems)",
-            $"{count} modem profiles loaded (NMP-1 standard — GitHub folder: profiles/modems)");
+        ? T($"{count} پروفایل دانلودشده موجود است — {errors} فایل نامعتبر رد شد",
+            $"{count} downloaded profile(s) present — {errors} invalid file(s) rejected")
+        : T($"{count} پروفایل دانلودشده موجود است — بقیه‌ی پروفایل‌ها هنگام نیاز از گیتهاب دانلود می‌شوند",
+            $"{count} downloaded profile(s) present — the rest download on demand from GitHub");
 
     // ───────────── ریبوت خودکار مودم MCI ─────────────
     public static string AutoRebootSection => T("ریبوت خودکار مودم MCI", "MCI modem auto-reboot");
@@ -431,6 +438,61 @@ public static class Lang
         RebootBlockReason.MissingCredentials => T("اطلاعات ورود مودم تنظیم نشده", "modem credentials missing"),
         _ => ""
     };
+
+    // ───────────── ریبوت دستی مودم ─────────────
+    public static string ManualRebootBtn => T("ریبوت دستی مودم", "Reboot modem");
+    public static string ManualRebootConfirmTitle => T("ریبوت دستی مودم؟", "Reboot the modem?");
+    public static string ManualRebootConfirmBody => T(
+        "فرمان ریبوت نرم (بدون بازنشانی کارخانه) به مودم ارسال می‌شود و اینترنت ممکن است ۱ تا ۲ دقیقه قطع شود. ادامه می‌دهید؟",
+        "A soft reboot command (never a factory reset) will be sent to the modem and the internet may drop for 1–2 minutes. Continue?");
+    public static string ManualRebootRunning => T("در حال ارسال فرمان ریبوت به مودم…", "Sending the reboot command to the modem…");
+    public static string ManualRebootHint => T(
+        "فقط ریبوت نرم؛ با تأیید شما انجام و در گزارش/تاریخچه ثبت می‌شود.",
+        "Soft reboot only; runs after your confirmation and is recorded in the report/history.");
+    public static string ManualRebootUnavailable => T(
+        "ریبوت دستی برای این مودم در دسترس نیست — در حال حاضر فقط مودم‌های MCI (LT643 / HA6400) با نام کاربری و رمز تنظیم‌شده.",
+        "Manual reboot is not available for this modem — currently only MCI modems (LT643 / HA6400) with credentials set.");
+    public static string ManualRebootNoHost => T("آدرس مودم شناخته نیست — در تنظیمات وارد کنید.", "The modem address is unknown — enter it in Settings.");
+    public static string ManualRebootEvent(string outcome) => T($"ریبوت دستی مودم — {outcome}", $"Manual modem reboot — {outcome}");
+
+    // ───────────── سایر اطلاعات مودم (جدول صفحه‌ی مودم) ─────────────
+    public static string LblModemInfo => T("سایر اطلاعات مودم", "More modem information");
+    public static string InfoModel => T("مدل", "Model");
+    public static string InfoFirmware => T("فرم‌ور", "Firmware");
+    public static string InfoLteFirmware => T("فرم‌ور LTE", "LTE firmware");
+    public static string InfoUptime => T("زمان روشن بودن", "Uptime");
+    public static string InfoLteUptime => T("زمان روشن بودن LTE", "LTE uptime");
+    public static string InfoWanIp => T("IP شبکه‌ی WAN", "WAN IP");
+    public static string InfoDns => T("DNS", "DNS");
+    public static string InfoDevices => T("دستگاه‌های متصل", "Connected devices");
+    public static string InfoSignalPower => T("قدرت سیگنال", "Signal power");
+    public static string InfoCa => T("حامل ثانویه (CA)", "Carrier aggregation (CA)");
+    public static string InfoRadio => T("جزئیات رادیو", "Radio details");
+    public static string InfoMonthUse => T("مصرف ماه (مودم)", "Monthly usage (modem)");
+    public static string InfoNowRate => T("نرخ لحظه‌ای", "Current rate");
+    public static string InfoBands => T("باندهای پشتیبانی‌شده", "Supported bands");
+    public static string InfoPlmn => T("اپراتور (PLMN)", "Operator (PLMN)");
+    public static string InfoUeState => T("وضعیت شبکه", "Network state");
+    public static string ModemTestOff => T("تست مودم خاموش است", "The modem test is turned off");
+    public static string LblBandNet => T("باند / شبکه", "Band / network");
+
+    /// <summary>ترجمه‌ی یادداشت‌های لایه‌ی مودم (که در NetCore فارسی تولید می‌شوند) — مثل ProxyError</summary>
+    public static string ModemNote(string note)
+    {
+        if (string.IsNullOrEmpty(note) || IsFa) return note;
+        if (note.Contains("گیت‌وی/آداپتور فعال پیدا نشد")) return "no active adapter/gateway was found";
+        if (note.Contains("مودم پاسخ می‌دهد؛ صفحه رمز دارد")) return "the modem answers; its page requires a password";
+        if (note.Contains("سیم‌کارت قفل است")) return "the SIM is locked (PIN required)";
+        if (note.Contains("رمز می‌خواهد")) return "the modem page requires a password";
+        if (note.Contains("تایم‌اوت")) return "timed out";
+        if (note.Contains("بدون پاسخ HTTP")) return "no HTTP answer";
+        if (note.Contains("پاسخی نداد")) return "no answer";
+        if (note.Contains("اتصال برقرار نشد")) return "no connection";
+        if (note.Contains("خطای شبکه")) return "network error";
+        if (note.Contains("در دسترس نیست")) return "unreachable";
+        if (note.Contains("پاسخ موفق دریافت شد")) return "acknowledged by the modem";
+        return note;
+    }
 
     /// <summary>برچسب منبع دادهٔ سیگنال — جدا از عنوان کارت، تا روی هم نیفتند</summary>
     public static string SigSourceNote(string source) => T($"منبع داده: {source}", $"data source: {source}");

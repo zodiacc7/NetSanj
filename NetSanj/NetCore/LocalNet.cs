@@ -321,12 +321,13 @@ public static partial class LocalNet
         }
 
         // ۱) APIهای شناخته‌شده (Huawei و ZTE) — بدون نیاز به HTML صفحه
-        foreach (var probe in new[]
-                 {
-                     "/api/device/signal",                                     // Huawei
-                     "/goform/goform_get_cmd_process?cmd=Z5g_SINR,Z5g_RSRP,Z5g_RSRQ,network_type,network_provider&multi_data=1", // ZTE
-                     "/cgi-bin/luci/api/modem/status",                         // OpenWrt/LuCI (ماژول مودم)
-                 })
+        var knownProbes = new (string Path, string Vendor)[]
+        {
+            ("/api/device/signal", "Huawei"),                                   // Huawei
+            ("/goform/goform_get_cmd_process?cmd=Z5g_SINR,Z5g_RSRP,Z5g_RSRQ,network_type,network_provider&multi_data=1", "ZTE"), // ZTE
+            ("/cgi-bin/luci/api/modem/status", ""),                             // OpenWrt/LuCI (ماژول مودم)
+        };
+        foreach (var (probe, probeVendor) in knownProbes)
         {
             var r = await GetJsonAsync(modemIp, port, probe, user, pass, timeoutMs, ct);
             if (!r.ok || r.body.Length < 8) continue;
@@ -334,6 +335,7 @@ public static partial class LocalNet
 
             stats.Readable = true;
             stats.Uplink = "LTE";
+            if (probeVendor.Length > 0 && stats.Vendor.Length == 0) stats.Vendor = probeVendor;   // برای تشخیص خودکار پروفایل
             stats.Note = "خوانده‌شده از API مودم";
             ParseRadioText(r.body, sig);
             if (sig.SignalPct < 0 && !double.IsNaN(sig.Rsrp)) sig.SignalPct = RsrpToPercent(sig.Rsrp);
