@@ -1,0 +1,12 @@
+{
+  "format": "netsanj.modem-profile",
+  "formatVersion": 1,
+  "id": "bad-public-host",
+  "profileVersion": "1.0.0",
+  "label": { "fa": "نمونه‌ی نامعتبر — میزبان عمومی", "en": "Invalid sample — public host" },
+  "technology": "other",
+  "connection": { "transport": "http", "style": "html-scrape", "defaultHosts": ["8.8.8.8"], "defaultPort": 80 },
+  "auth": { "method": "none" },
+  "capabilities": { "signal": false, "usage": false, "devices": false, "wan": false, "uptime": false, "reboot": false },
+  "commands": {}
+}

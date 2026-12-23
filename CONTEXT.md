@@ -6,7 +6,7 @@
 
 - **نسخه:** `1.7.0.pre.1` — پایش مودم به‌صورت کلید اصلی + تنظیمات کامل ریبوت در رابط + پروب سوم بین‌الملل (بخش «نسخه ۱.۷.۰» پایین).
 - **ساخت:** `NetSanj/NetSanj.csproj` — `net8.0-windows` + WPF + WinForms (NotifyIcon) + فونت جاسازی‌شده. در این سندباکس .NET SDK نصب نیست؛ **کامپایل در CI ویندوز** انجام و تست می‌شود.
-- **CI:** `.github/workflows/ci.yml` → build WPF + اجرای `tests/NetSanj.Tests` روی `windows-latest` (آخرین اجرا: **سبز**، ۷۱ تست).
+- **CI:** `.github/workflows/ci.yml` → اعتبارسنجی پروفایل‌های NMP-1 (python/jsonschema) + build WPF + اجرای `tests/NetSanj.Tests` روی `windows-latest` (آخرین اجرا روی main: **سبز**، ۷۱ تست؛ شاخه‌ی NMP-1: ۸۵ تست).
 - **انتشار:** `.github/workflows/release.yml` → با تگ `vX.Y.Z` هر دو EXE (Portable/Light) + `SHA256SUMS.txt` در GitHub Releases.
 - **رابط گرافیکی روی ویندوز واقعی هنوز تست دستی نشده.**
 
@@ -287,20 +287,30 @@ WAN، دستگاه‌ها و مهم: `net_statistics` روی HA6400 هم هست 
   جعلی (سرور محلی با حالت‌های `success-text`/`forged` جدید).
 - **نسخه:** نمایش `1.7.0.pre.1` / NuGet `1.7.0-pre.1` / تگ انتشار `v1.7.0-pre.1`.
 
-## پیشنهاد در انتظار تصویب — استاندارد NMP-1 نمایه‌ی مودم (2026-12-23)
+## استاندارد NMP-1 — فاز ۱+۲ گزارش بازبینی اعمال شد (2026-12-23)
 
-کاربر «قسمت انتخاب مودم» را نامناسب دانست و خواست استانداردی داده‌محور برای افزودن مودم بدون تغییر کد
-(مثلاً LT643.json با نوع دسترسی LTE/ADSL/Fiber، نوع API مثل WEB/SSH، فرمان‌ها مثل ریبوت/حجم، و نحوه‌ی
-تأیید فرمان). پژوهش عمیق انجام و استاندارد **NMP-1** پیشنهاد شد — **منتظر تصمیم کاربر برای شروع پیاده‌سازی:**
+کاربر گزارش بازبینی («گزارش فنی بازبینی و اصلاح استاندارد NMP-1») را پیوست و دستور داد اعمال شود +
+پروفایل‌ها در پوشه‌ی معینی در گیتهاب باشند تا برنامه به آن‌ها دسترسی داشته باشد. **انجام‌شده در شاخه:**
 
-- `docs/modem-profile/README.md` — سند کامل استاندارد (فیلدها، واژگان کانونی متریک/فرمان، چهار نتیجه‌ی
-  فرمان، استراتژی‌های verify، ایمنی، نقشه‌ی راه سه‌فازی). پیشینه‌ها: TR-181/WANAccessType، UPnP IGD،
-  LibreNMS os_detection YAML، Zabbix HTTP+preprocessing، usb_modeswitch per-device files.
-- `docs/modem-profile/netsanj.modem-profile.schema.json` — JSON Schema رسمی (draft-07، اعتبارسنجی‌شده).
-- `docs/modem-profile/examples/` — سه پروفایل نمونه که **همگی با Schema معتبرند**: `LT643.json` و
-  `HA6400.json` (کامل و واقعی، از روی دانش موثق همین مخزن) + `RouterOS-SSH.json` (نمونه‌ی حمل SSH).
-- پرسش‌های باز (بخش ۱۰ سند): JSON یا XML؛ محل پروفایل کاربر (AppData یا کنار exe یا هر دو)؛
-  محدوده‌ی فاز ۱ (فقط لودر+کمبو+تشخیص، یا موتور اعلامی http هم)؛ ماندن گزینه‌ی «عمومی».
+- **Schema بازنویسی شد** (`docs/modem-profile/netsanj.modem-profile.schema.json`): ‏oneOf برای استخراج،
+  متریک‌های استاندارد (unit/direction/min-max/quality)، ‏formatVersion در برابر profileVersion،
+  ‏additionalProperties:false + فضای `x-`، قواعد فرمان خطرناک (confirm/verify/onIndeterminate).
+- **پوشه‌ی رسمی گیتهاب:** `profiles/modems/` — شش پروفایل معتبر (LT643/HA6400 بازنویسی‌شده v1.1.0،
+  Huawei-Lte/Zte-Lte/Generic جدید، RouterOS-SSH نمایشی) + `index.json` با sha256. برنامه از
+  `raw.githubusercontent.com/zodiacc7/NetSanj/main/profiles/modems/` می‌خواند (بعد از merge به main زنده می‌شود).
+- **کد جدید NetCore (بدون WPF):** `ModemProfile.cs` (مدل+پارس)، `ModemProfileValidator.cs` (اعتبارسنج
+  معناعی — خطا با پروفایل+مسیر+دلیل دوزبانه)، `VariableResolver.cs` (جایگذاری امن، بند ۳.۱)،
+  `ModemTargetPolicy.cs` (فقط مقصد خصوصی IPv4/IPv6 + پورت مجاز، بند ۳.۲)، `ModemProfileStore.cs`
+  (بارگذاری داخلی+کاربر با تقدم کاربر، دریافت از گیتهاب با sha256/اعتبارسنجی/ذخیره‌ی اتمیک).
+- **رابط:** برچسب‌های کمبوی نوع مودم داده‌محور از پروفایل‌ها + دکمه‌های «دریافت پروفایل‌ها از گیتهاب»/
+  «پوشه‌ی پروفایل‌ها» + خط وضعیت — **کد اجرایی فعلی پایش مودم دست‌نخورده** (الزام گزارش).
+- **تست/CI:** ‏۱۴ تست جدید (مجموع ۸۵) + شش نمونه‌ی نامعتبر در `tests/NetSanj.Tests/fixtures/invalid/` +
+  `tools/validate_profiles.py` در CI (خود Schema، پروفایل‌ها+sha256، رد نمونه‌های نامعتبر).
+- **مستندات:** `docs/modem-profile/REVIEW-RESPONSE.md` (نگاشت بند→اصلاح، تفکیک پیاده‌سازی‌شده/تعریف‌شده،
+  موارد باز) + README به‌روزشده + بخش ۱۰ سند (تصمیم‌های گرفته‌شده).
+- **انجام‌نشده (عمداً، طبق گزارش):** موتور اجرای پروفایل‌ها (فاز ۳)، مهاجرت LT643/HA6400 با معیار
+  برابری خروجی روی مودم واقعی (فاز ۴)، حمل‌های SSH/Telnet/SNMP/UPnP (فاز ۵).
+- **الزام گزارش: شاخه‌ی main بدون اجازه‌ی صریح merge نشود** — PR باز است، merge با دستور کاربر.
 
 ## کارهای باز/احتمالی برای قدم بعد
 

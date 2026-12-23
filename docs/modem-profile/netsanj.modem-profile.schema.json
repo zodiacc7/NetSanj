@@ -2,18 +2,19 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://github.com/zodiacc7/NetSanj/docs/modem-profile/netsanj.modem-profile.schema.json",
   "title": "NetSanj Modem Profile (NMP-1)",
-  "description": "نمایه‌ی مودم نت‌سنج — هر مودم یک فایل JSON خودکفا. کلیدهای ناشناخته نادیده گرفته می‌شوند (سازگاری رو به جلو)؛ تغییر ناسازگار فقط با formatVersion جدید.",
+  "description": "نمایه‌ی مودم نت‌سنج — هر مودم یک فایل JSON خودکفا. نویسندگی سخت‌گیرانه است: کلید ناشناخته فقط با پیشوند x- (فضای توسعه) مجاز است؛ موتور بارگذاری در زمان اجرا کلیدهای ناشناخته‌ی استاندارد را نادیده می‌گیرد. تغییر ناسازگار فقط با افزایش formatVersion.",
   "type": "object",
   "required": ["format", "formatVersion", "id", "label", "technology", "connection"],
-  "additionalProperties": true,
+  "additionalProperties": false,
+  "patternProperties": { "^x-": {} },
   "properties": {
     "format": { "const": "netsanj.modem-profile" },
-    "formatVersion": { "type": "integer", "minimum": 1, "maximum": 1 },
+    "formatVersion": { "const": 1 },
     "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,63}$" },
     "profileVersion": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
     "label": { "$ref": "#/definitions/bilingual" },
-    "vendor": { "type": "string" },
-    "model": { "type": "string" },
+    "vendor": { "type": "string", "maxLength": 100 },
+    "model": { "type": "string", "maxLength": 200 },
     "notes": { "$ref": "#/definitions/bilingual" },
     "technology": {
       "enum": ["adsl", "vdsl", "ftth", "cable", "lte", "5g", "ethernet", "other"]
@@ -22,14 +23,17 @@
     "match": {
       "type": "object",
       "additionalProperties": false,
+      "patternProperties": { "^x-": {} },
       "properties": {
         "priority": { "type": "integer", "minimum": 0, "maximum": 100, "default": 10 },
         "probes": {
           "type": "array",
+          "maxItems": 8,
           "items": {
             "type": "object",
             "required": ["confidence"],
             "additionalProperties": false,
+            "patternProperties": { "^x-": {} },
             "properties": {
               "confidence": { "enum": ["strong", "medium", "weak"] },
               "http": { "$ref": "#/definitions/httpProbe" },
@@ -37,38 +41,50 @@
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                  "deviceTypeContains": { "type": "string" },
-                  "manufacturerContains": { "type": "string" },
-                  "modelNameContains": { "type": "string" }
+                  "deviceTypeContains": { "type": "string", "maxLength": 100 },
+                  "manufacturerContains": { "type": "string", "maxLength": 100 },
+                  "modelNameContains": { "type": "string", "maxLength": 100 }
                 }
               },
               "snmp": {
                 "type": "object",
                 "additionalProperties": false,
-                "properties": { "sysObjectIDPrefix": { "type": "string", "pattern": "^\\.?[0-9.]+$" } }
+                "properties": { "sysObjectIDPrefix": { "type": "string", "pattern": "^\\.?[0-9.]+$", "maxLength": 100 } }
               },
-              "gatewayHint": { "type": "array", "items": { "type": "string" }, "maxItems": 8 }
+              "gatewayHint": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1, "maxLength": 100 },
+                "maxItems": 8,
+                "description": "فقط نشانی خصوصی/لینک‌لوکال — اعتبارسنج معنایی بررسی می‌کند"
+              }
             }
           }
         },
         "excludeIf": {
           "type": "array",
-          "items": { "type": "object", "properties": { "http": { "$ref": "#/definitions/httpProbe" } } }
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "required": ["http"],
+            "additionalProperties": false,
+            "properties": { "http": { "$ref": "#/definitions/httpProbe" } }
+          }
         }
       }
     },
     "connection": {
       "type": "object",
       "required": ["transport"],
-      "additionalProperties": true,
+      "additionalProperties": false,
+      "patternProperties": { "^x-": {} },
       "properties": {
         "transport": { "enum": ["http", "ssh", "telnet", "snmp", "upnp"] },
         "style": { "enum": ["cgi-xml", "huawei-xml", "zte-goform", "rest-json", "form-html", "html-scrape"] },
         "defaultHosts": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": { "type": "string", "minLength": 1, "maxLength": 100 },
           "maxItems": 8,
-          "description": "فقط میزبان خصوصی/لینک‌لوکال — برنامه میزبان عمومی را رد می‌کند"
+          "description": "فقط میزبان خصوصی/لینک‌لوکال — سیاست مقصد در زمان اجرا هم اعمال می‌شود و پروفایل نمی‌تواند آن را غیرفعال کند"
         },
         "defaultPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
         "tls": {
@@ -80,7 +96,7 @@
           }
         },
         "timeoutMs": { "type": "integer", "minimum": 500, "maximum": 30000 },
-        "defaultHeaders": { "type": "object", "additionalProperties": { "type": "string" } },
+        "defaultHeaders": { "$ref": "#/definitions/headerMap" },
         "promptRegex": { "type": "string", "maxLength": 200 },
         "snmpVersion": { "enum": ["2c", "3"] }
       }
@@ -88,12 +104,13 @@
     "auth": {
       "type": "object",
       "required": ["method"],
-      "additionalProperties": true,
+      "additionalProperties": false,
+      "patternProperties": { "^x-": {} },
       "properties": {
         "method": { "enum": ["none", "basic", "digest", "form-session", "token-header", "ssh-password", "snmp-community"] },
         "credentials": {
           "type": "object",
-          "additionalProperties": true,
+          "additionalProperties": false,
           "properties": {
             "required": { "type": "boolean" },
             "transform": { "enum": ["none", "base64", "sha256-base64"] },
@@ -106,20 +123,26 @@
           "required": ["steps"],
           "additionalProperties": false,
           "properties": {
-            "steps": { "type": "array", "minItems": 1, "maxItems": 12, "items": { "$ref": "#/definitions/loginStep" } }
+            "totalTimeoutMs": { "type": "integer", "minimum": 1000, "maximum": 120000, "default": 30000 },
+            "steps": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 12,
+              "items": { "$ref": "#/definitions/loginStep" }
+            }
           }
         },
         "session": {
           "type": "object",
-          "additionalProperties": true,
+          "additionalProperties": false,
           "properties": {
             "type": { "enum": ["none", "cookie", "header", "cookie+header"] },
-            "cookieNames": { "type": "array", "items": { "type": "string" } },
-            "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+            "cookieNames": { "type": "array", "items": { "type": "string", "maxLength": 100 }, "maxItems": 4 },
+            "headers": { "$ref": "#/definitions/headerMap" },
             "ttlMinutes": { "type": "integer", "minimum": 1, "maximum": 120 },
             "expiredWhen": {
               "type": "object",
-              "additionalProperties": true,
+              "additionalProperties": false,
               "properties": { "bodyLooksLikeLoginPage": { "type": "boolean" } }
             }
           }
@@ -137,8 +160,9 @@
     },
     "capabilities": {
       "type": "object",
+      "propertyNames": { "enum": ["signal", "usage", "devices", "wan", "uptime", "reboot"] },
       "additionalProperties": { "type": "boolean" },
-      "description": "اعلام وجود قابلیت‌ها تا UI بر اساسش ساخته شود: signal, usage, devices, wan, uptime, reboot"
+      "description": "فعال بودن هر قابلیت مستلزم وجود فرمان معتبر مربوط است (نگاشت: uptime→info) — اعتبارسنج معنایی بررسی می‌کند"
     },
     "commands": {
       "type": "object",
@@ -147,32 +171,34 @@
     },
     "metrics": {
       "type": "object",
-      "description": "بازنویسی اختیاری بازه‌های کیفیت متریک‌های کانونی",
-      "additionalProperties": {
-        "type": "object",
-        "additionalProperties": true,
-        "properties": {
-          "unit": { "type": "string" },
-          "excellent": { "type": "number" },
-          "good": { "type": "number" },
-          "fair": { "type": "number" }
-        }
-      }
+      "propertyNames": {
+        "enum": ["rsrp", "rsrq", "sinr", "rssi",
+                "snrMarginDown", "snrMarginUp", "attenuationDown", "attenuationUp",
+                "opticalRxPower", "opticalTxPower",
+                "downstreamPower", "upstreamPower", "snrDown",
+                "linkRateMbps"]
+      },
+      "additionalProperties": { "$ref": "#/definitions/metric" }
     },
     "safety": {
       "type": "object",
-      "additionalProperties": true,
+      "additionalProperties": false,
+      "patternProperties": { "^x-": {} },
       "properties": {
-        "forbiddenRequestPatterns": { "type": "array", "items": { "type": "string" }, "maxItems": 32 },
+        "forbiddenRequestPatterns": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "maxItems": 32
+        },
         "commandPolicy": {
           "type": "object",
           "additionalProperties": {
             "type": "object",
-            "additionalProperties": true,
+            "additionalProperties": false,
             "properties": {
               "requireConfirm": { "type": "boolean" },
               "dryRunSupported": { "type": "boolean" },
-              "minIntervalSec": { "type": "integer", "minimum": 0 }
+              "minIntervalSec": { "type": "integer", "minimum": 0, "maximum": 86400 }
             }
           }
         }
@@ -180,11 +206,13 @@
     },
     "errors": {
       "type": "object",
+      "propertyNames": { "pattern": "^[a-zA-Z][a-zA-Z0-9]{0,63}$" },
       "additionalProperties": { "$ref": "#/definitions/bilingual" }
     },
     "ui": {
       "type": "object",
-      "additionalProperties": true,
+      "additionalProperties": false,
+      "patternProperties": { "^x-": {} },
       "properties": {
         "settingsFields": {
           "type": "array",
@@ -192,16 +220,17 @@
           "items": {
             "type": "object",
             "required": ["key", "label", "type"],
-            "additionalProperties": true,
+            "additionalProperties": false,
             "properties": {
               "key": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9]{0,31}$" },
               "label": { "$ref": "#/definitions/bilingual" },
               "type": { "enum": ["text", "number", "bool"] },
-              "default": {},
+              "default": { "type": ["string", "number", "boolean"] },
               "hint": { "$ref": "#/definitions/bilingual" }
             }
           }
-        }
+        },
+        "notes": { "$ref": "#/definitions/bilingual" }
       }
     }
   },
@@ -211,9 +240,15 @@
       "required": ["fa", "en"],
       "additionalProperties": false,
       "properties": {
-        "fa": { "type": "string", "minLength": 1, "maxLength": 300 },
-        "en": { "type": "string", "minLength": 1, "maxLength": 300 }
+        "fa": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "en": { "type": "string", "minLength": 1, "maxLength": 600 }
       }
+    },
+    "headerMap": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+      "additionalProperties": { "type": "string", "maxLength": 500, "pattern": "^[^\\r\\n]*$" },
+      "description": "مقادیر هدر نباید CR/LF داشته باشند (جلوگیری از Header Injection)"
     },
     "httpProbe": {
       "type": "object",
@@ -226,7 +261,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "status": { "type": "integer" },
+            "status": { "type": "integer", "minimum": 100, "maximum": 599 },
             "bodyContains": { "type": "string", "maxLength": 200 },
             "bodyRegex": { "type": "string", "maxLength": 200 },
             "headerContains": { "type": "string", "maxLength": 200 },
@@ -242,23 +277,48 @@
       "properties": {
         "method": { "enum": ["GET", "POST", "PUT"], "default": "GET" },
         "path": { "type": "string", "pattern": "^/", "maxLength": 300 },
-        "query": { "type": "object", "additionalProperties": { "type": "string" } },
-        "headers": { "type": "object", "additionalProperties": { "type": "string" } },
-        "body": { "type": "string", "maxLength": 2000 },
+        "query": { "type": "object", "additionalProperties": { "type": "string", "maxLength": 500, "pattern": "^[^\\r\\n]*$" } },
+        "headers": { "$ref": "#/definitions/headerMap" },
+        "body": { "type": "string", "maxLength": 2000, "pattern": "^[^\\r\\n]*$" },
         "contentType": { "type": "string", "maxLength": 100 }
       }
     },
     "extractSpec": {
-      "type": "object",
-      "required": ["from"],
-      "additionalProperties": false,
-      "properties": {
-        "from": { "enum": ["body", "header", "cookie", "status"] },
-        "xmlTag": { "type": "string", "maxLength": 100 },
-        "jsonPath": { "type": "string", "maxLength": 100 },
-        "regex": { "type": "string", "maxLength": 200 },
-        "headerName": { "type": "string", "maxLength": 100 }
-      }
+      "description": "هر روش استخراج فیلدهای الزامی خودش را دارد؛ تعریف هم‌زمان روش‌های ناسازگار ممنوع است (oneOf)",
+      "oneOf": [
+        {
+          "type": "object", "required": ["from", "xmlTag"], "additionalProperties": false,
+          "properties": { "from": { "const": "body" }, "xmlTag": { "type": "string", "minLength": 1, "maxLength": 100 } }
+        },
+        {
+          "type": "object", "required": ["from", "jsonPath"], "additionalProperties": false,
+          "properties": { "from": { "const": "body" }, "jsonPath": { "type": "string", "minLength": 1, "maxLength": 100 } }
+        },
+        {
+          "type": "object", "required": ["from", "regex"], "additionalProperties": false,
+          "properties": { "from": { "const": "body" }, "regex": { "type": "string", "minLength": 1, "maxLength": 200 } }
+        },
+        {
+          "type": "object", "required": ["from", "headerName"], "additionalProperties": false,
+          "properties": {
+            "from": { "const": "header" },
+            "headerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+            "regex": { "type": "string", "maxLength": 200 }
+          }
+        },
+        {
+          "type": "object", "required": ["from", "cookieName"], "additionalProperties": false,
+          "properties": {
+            "from": { "const": "cookie" },
+            "cookieName": { "type": "string", "minLength": 1, "maxLength": 100 },
+            "regex": { "type": "string", "maxLength": 200 }
+          }
+        },
+        {
+          "type": "object", "required": ["from"], "additionalProperties": false,
+          "properties": { "from": { "const": "status" } }
+        }
+      ]
     },
     "loginStep": {
       "type": "object",
@@ -267,20 +327,12 @@
       "properties": {
         "id": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9]{0,31}$" },
         "optional": { "type": "boolean" },
-        "request": {
+        "timeoutMs": { "type": "integer", "minimum": 100, "maximum": 15000 },
+        "request": { "$ref": "#/definitions/httpRequest" },
+        "extract": {
           "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "method": { "enum": ["GET", "POST"], "default": "GET" },
-            "path": { "type": "string", "pattern": "^/", "maxLength": 300 },
-            "query": { "type": "object", "additionalProperties": { "type": "string" } },
-            "headers": { "type": "object", "additionalProperties": { "type": "string" } },
-            "body": { "type": "string", "maxLength": 2000 },
-            "contentType": { "type": "string", "maxLength": 100 },
-            "cli": { "type": "string", "maxLength": 300 }
-          }
+          "additionalProperties": { "$ref": "#/definitions/extractSpec" }
         },
-        "extract": { "type": "object", "additionalProperties": { "$ref": "#/definitions/extractSpec" } },
         "branches": {
           "type": "array",
           "maxItems": 8,
@@ -291,27 +343,33 @@
             "properties": {
               "when": {
                 "type": "object",
+                "required": ["var"],
                 "additionalProperties": false,
                 "properties": {
-                  "var": { "type": "string" },
-                  "equals": { "type": "string" },
-                  "in": { "type": "array", "items": { "type": "string" } },
-                  "notIn": { "type": "array", "items": { "type": "string" } },
-                  "contains": { "type": "string" }
+                  "var": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9]{0,31}$" },
+                  "equals": { "type": "string", "maxLength": 200 },
+                  "in": { "type": "array", "items": { "type": "string", "maxLength": 200 }, "maxItems": 16 },
+                  "notIn": { "type": "array", "items": { "type": "string", "maxLength": 200 }, "maxItems": 16 },
+                  "contains": { "type": "string", "maxLength": 200 },
+                  "exists": { "type": "boolean" }
                 }
               },
-              "then": { "type": "string" },
-              "retry": { "type": "string" },
+              "then": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9]{0,31}$" },
+              "retry": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9]{0,31}$" },
               "delayMs": { "type": "integer", "minimum": 0, "maximum": 10000 },
-              "fail": { "type": "string", "maxLength": 64 }
-            }
+              "maxRetries": { "type": "integer", "minimum": 1, "maximum": 5 },
+              "fail": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9]{0,63}$" }
+            },
+            "if": { "required": ["retry"] },
+            "then": { "required": ["maxRetries"] }
           }
         }
       }
     },
     "command": {
       "type": "object",
-      "additionalProperties": true,
+      "additionalProperties": false,
+      "patternProperties": { "^x-": {} },
       "properties": {
         "dangerous": { "type": "boolean" },
         "request": {
@@ -320,17 +378,25 @@
           "properties": {
             "method": { "enum": ["GET", "POST", "PUT"] },
             "path": { "type": "string", "pattern": "^/", "maxLength": 300 },
-            "query": { "type": "object", "additionalProperties": { "type": "string" } },
-            "headers": { "type": "object", "additionalProperties": { "type": "string" } },
-            "body": { "type": "string", "maxLength": 2000 },
+            "query": { "type": "object", "additionalProperties": { "type": "string", "maxLength": 500, "pattern": "^[^\\r\\n]*$" } },
+            "headers": { "$ref": "#/definitions/headerMap" },
+            "body": { "type": "string", "maxLength": 2000, "pattern": "^[^\\r\\n]*$" },
             "contentType": { "type": "string", "maxLength": 100 },
-            "cli": { "type": "string", "maxLength": 300 },
+            "cli": { "type": "string", "maxLength": 300, "pattern": "^[^\\r\\n]*$" },
             "snmp": {
               "type": "object",
-              "additionalProperties": true,
+              "additionalProperties": false,
               "properties": {
-                "get": { "type": "array", "items": { "type": "string" } },
-                "set": { "type": "object", "additionalProperties": true }
+                "get": { "type": "array", "items": { "type": "string", "pattern": "^\\.?[0-9.]+$", "maxLength": 100 }, "maxItems": 16 },
+                "set": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "oid": { "type": "string", "pattern": "^\\.?[0-9.]+$", "maxLength": 100 },
+                    "type": { "enum": ["i", "u", "s", "x"] },
+                    "value": { "type": ["string", "number"] }
+                  }
+                }
               }
             }
           }
@@ -338,7 +404,7 @@
         "variants": { "type": "array", "maxItems": 4, "items": { "$ref": "#/definitions/command" } },
         "parse": {
           "type": "object",
-          "additionalProperties": true,
+          "additionalProperties": false,
           "properties": {
             "type": { "enum": ["xml", "json", "regex", "kv", "html-table"] },
             "root": { "type": "string", "maxLength": 100 }
@@ -351,9 +417,9 @@
             "required": ["from"],
             "additionalProperties": false,
             "properties": {
-              "from": { "type": "string", "maxLength": 100 },
+              "from": { "type": "string", "minLength": 1, "maxLength": 100 },
               "transform": { "type": "array", "items": { "type": "string", "maxLength": 40 }, "maxItems": 6 },
-              "mapTable": { "type": "object", "additionalProperties": { "type": "string" } }
+              "mapTable": { "type": "object", "additionalProperties": { "type": "string", "maxLength": 200 } }
             }
           }
         },
@@ -361,32 +427,89 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "succeededWhen": { "type": "array", "items": { "type": "object" }, "maxItems": 8 },
-            "rejectedWhen": { "type": "array", "items": { "type": "object" }, "maxItems": 8 },
-            "indeterminateWhen": { "type": "array", "items": { "type": "object" }, "maxItems": 8 }
+            "succeededWhen": { "type": "array", "items": { "$ref": "#/definitions/confirmCond" }, "maxItems": 8 },
+            "rejectedWhen": { "type": "array", "items": { "$ref": "#/definitions/confirmCond" }, "maxItems": 8 },
+            "indeterminateWhen": { "type": "array", "items": { "$ref": "#/definitions/confirmCond" }, "maxItems": 8 }
           }
         },
         "verify": {
           "type": "array",
           "maxItems": 4,
-          "items": {
-            "type": "object",
-            "required": ["strategy"],
-            "additionalProperties": true,
-            "properties": {
-              "strategy": { "enum": ["gateway-cycle", "uptime-drop", "internet-recovery", "poll"] },
-              "timeoutSec": { "type": "integer", "minimum": 10, "maximum": 900 },
-              "expectDrop": { "type": "boolean" },
-              "command": { "type": "string" },
-              "everySec": { "type": "integer", "minimum": 2, "maximum": 120 },
-              "until": { "type": "object" }
-            }
-          }
+          "items": { "$ref": "#/definitions/verifySpec" }
         },
         "verifyMode": { "enum": ["any", "all"], "default": "any" },
         "onIndeterminate": { "enum": ["block-resend-until-resolved"] },
         "pendingTimeoutSec": { "type": "integer", "minimum": 60, "maximum": 3600 },
         "minIntervalSec": { "type": "integer", "minimum": 0, "maximum": 86400 }
+      }
+    },
+    "confirmCond": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "transportError": { "type": "boolean" },
+        "bodyLooksLikeLoginPage": { "type": "boolean" },
+        "httpStatusIn": { "type": "array", "items": { "type": "integer", "minimum": 100, "maximum": 599 }, "maxItems": 8 },
+        "httpStatusNotIn": { "type": "array", "items": { "type": "integer", "minimum": 100, "maximum": 599 }, "maxItems": 8 },
+        "bodyContains": { "type": "string", "maxLength": 200 },
+        "stdoutContains": { "type": "string", "maxLength": 200 },
+        "reason": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9]{0,63}$" }
+      }
+    },
+    "verifySpec": {
+      "type": "object",
+      "required": ["strategy"],
+      "additionalProperties": false,
+      "properties": {
+        "strategy": { "enum": ["gateway-cycle", "uptime-drop", "internet-recovery", "poll"] },
+        "timeoutSec": { "type": "integer", "minimum": 10, "maximum": 900 },
+        "expectDrop": { "type": "boolean" },
+        "command": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9]{0,31}$" },
+        "everySec": { "type": "integer", "minimum": 2, "maximum": 120 },
+        "until": {
+          "type": "object",
+          "required": ["var"],
+          "additionalProperties": false,
+          "properties": {
+            "var": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9]{0,31}$" },
+            "exists": { "type": "boolean" },
+            "equals": { "type": "string", "maxLength": 200 },
+            "contains": { "type": "string", "maxLength": 200 }
+          }
+        }
+      },
+      "if": { "properties": { "strategy": { "const": "poll" } }, "required": ["strategy"] },
+      "then": { "required": ["command", "everySec", "until"] }
+    },
+    "metric": {
+      "type": "object",
+      "required": ["type", "unit", "direction", "nullBehavior", "technologies"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "number" },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "direction": { "enum": ["higher-is-better", "lower-is-better"] },
+        "nullBehavior": { "const": "unknown" },
+        "technologies": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": { "enum": ["adsl", "vdsl", "ftth", "cable", "lte", "5g", "ethernet", "other"] }
+        },
+        "minValid": { "type": "number" },
+        "maxValid": { "type": "number" },
+        "quality": {
+          "type": "object",
+          "minProperties": 2,
+          "additionalProperties": false,
+          "properties": {
+            "excellent": { "type": "number" },
+            "good": { "type": "number" },
+            "fair": { "type": "number" }
+          },
+          "description": "مرزهای عددی دقیق — جهت بهتر بودن را direction تعیین می‌کند و اعتبارسنج معنایی ترتیب را بررسی می‌کند"
+        }
       }
     }
   }

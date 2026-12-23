@@ -1,0 +1,113 @@
+{
+  "format": "netsanj.modem-profile",
+  "formatVersion": 1,
+  "id": "zte-lte",
+  "profileVersion": "1.0.0",
+  "label": { "fa": "ZTE LTE (رابط وب)", "en": "ZTE LTE (web API)" },
+  "vendor": "ZTE",
+  "model": "MF286/MF28U/… — web UI goform",
+  "notes": {
+    "fa": "رابط وب ZTE: خواندن سیگنال از goform/goform_get_cmd_process?cmd=Z5g_…&multi_data=1 با پاسخ JSON. پیاده‌سازی فعلی نت‌سنج همین مسیر عمومی را می‌خواند. فرمان reboot برای این مودم در نسخه‌ی فعلی نت‌سنج پیاده‌سازی نشده است.",
+    "en": "ZTE web UI: signal via goform/goform_get_cmd_process?cmd=Z5g_…&multi_data=1 with a JSON response. The current NetSanj build reads exactly this public path. The reboot command is not implemented for this modem in the current build."
+  },
+  "technology": "lte",
+  "technologyDetail": { "api": "goform", "defaultGateway": "192.168.0.1" },
+
+  "match": {
+    "priority": 30,
+    "probes": [
+      {
+        "confidence": "medium",
+        "http": {
+          "method": "GET",
+          "path": "/goform/goform_get_cmd_process?cmd=Language&multi_data=1",
+          "expect": { "status": 200 }
+        }
+      },
+      {
+        "confidence": "medium",
+        "http": { "method": "GET", "path": "/", "expect": { "bodyRegex": "ZTE|MF28|goform" } }
+      },
+      { "confidence": "weak", "gatewayHint": ["192.168.0.1"] }
+    ]
+  },
+
+  "connection": {
+    "transport": "http",
+    "style": "zte-goform",
+    "defaultHosts": ["192.168.0.1", "192.168.1.1"],
+    "defaultPort": 80,
+    "tls": { "mode": "off", "acceptSelfSigned": true },
+    "timeoutMs": 2500,
+    "defaultHeaders": { "User-Agent": "NetSanj" }
+  },
+
+  "auth": {
+    "method": "none",
+    "credentials": {
+      "required": false,
+      "transform": "none",
+      "usernameHint": { "fa": "در صورت نیاز: معمولاً admin", "en": "if needed: usually admin" },
+      "passwordHint": { "fa": "در صورت نیاز: رمز پنل وب", "en": "if needed: web UI password" }
+    }
+  },
+
+  "capabilities": {
+    "signal": true,
+    "usage": false,
+    "devices": false,
+    "wan": false,
+    "uptime": false,
+    "reboot": false
+  },
+
+  "commands": {
+    "signal": {
+      "request": {
+        "method": "GET",
+        "path": "/goform/goform_get_cmd_process?cmd=Z5g_SINR,Z5g_RSRP,Z5g_RSRQ,network_type,network_provider&multi_data=1"
+      },
+      "parse": { "type": "json" },
+      "map": {
+        "rsrp":     { "from": "Z5g_RSRP", "transform": ["num"] },
+        "rsrq":     { "from": "Z5g_RSRQ", "transform": ["num"] },
+        "sinr":     { "from": "Z5g_SINR", "transform": ["num"] },
+        "operator": { "from": "network_provider" },
+        "networkType": { "from": "network_type" }
+      }
+    },
+    "info": {
+      "request": {
+        "method": "GET",
+        "path": "/goform/goform_get_cmd_process?cmd=cr_version,wa_inner_version&multi_data=1"
+      },
+      "parse": { "type": "json" },
+      "map": { "firmware": { "from": "cr_version" } }
+    }
+  },
+
+  "metrics": {
+    "rsrp": { "type": "number", "unit": "dBm", "direction": "higher-is-better", "nullBehavior": "unknown",
+              "technologies": ["lte", "5g"], "minValid": -140, "maxValid": -44,
+              "quality": { "excellent": -80, "good": -90, "fair": -100 } },
+    "sinr": { "type": "number", "unit": "dB", "direction": "higher-is-better", "nullBehavior": "unknown",
+              "technologies": ["lte", "5g"], "minValid": -23, "maxValid": 40,
+              "quality": { "excellent": 20, "good": 13, "fair": 3 } }
+  },
+
+  "safety": {
+    "forbiddenRequestPatterns": ["RestoreDefault", "FactoryReset", "factory-reset"]
+  },
+
+  "errors": {
+    "unreachable": { "fa": "پنل وب مودم ZTE در دسترس نیست", "en": "ZTE modem web UI is unreachable" }
+  },
+
+  "ui": {
+    "settingsFields": [],
+    "notes": {
+      "fa": "برخی فریم‌ورهای ZTE خواندن goform را پشت ورود می‌برند؛ در آن صورت نام کاربری/رمز پنل را در تنظیمات وارد کنید.",
+      "en": "Some ZTE firmwares put goform reads behind login; in that case enter the web UI username/password in settings."
+    }
+  }
+}

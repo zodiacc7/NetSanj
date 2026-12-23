@@ -119,6 +119,20 @@ internal static class Program
         await Test("Policy: سقف روزانه‌ی ریبوت (MaxPerDay) و ۰ = بدون سقف", PolicyDailyCap);
         await Test("Policy: حالت آزمایشی (Dry Run) هرگز Allow نمی‌شود", PolicyDryRun);
         await Test("Intl: راستی‌آزمایی سخت‌گیرانه — پاسخ جعلی فایروال رد می‌شود", HttpProbeStrictVerification);
+        await Test("Profiles: همه‌ی پروفایل‌های رسمی مخزن معتبرند (NMP-1)", ShippedProfilesValid);
+        await Test("Profiles: فهرست index.json و sha256 فایل‌ها درست است", ProfileIndexAndHashes);
+        await Test("Validator: هر شش نمونه‌ی نامعتبر رد می‌شوند (بند ۸ گزارش)", InvalidFixturesRejected);
+        await Test("Validator: نسخه‌ی قالب ناشناخته رد می‌شود", UnknownFormatVersionRejected);
+        await Test("Validator: فرمان خطرناک بدون سیاست/تأیید رد می‌شود", DangerousCommandNeedsPolicy);
+        await Test("Validator: متریک ناسازگار (جهت/بازه/نام ناشناخته) رد می‌شود", MetricValidationRules);
+        await Test("Validator: متغیر تعریف‌نشده، retry بی‌سقف و چرخه‌ی then رد می‌شوند", LoginVariableAndCycleChecks);
+        await Test("Resolver: رمزگذاری زمینه‌ای و جلوگیری از تزریق (بند ۳.۱)", VariableResolverSecurity);
+        await Test("TargetPolicy: مقصد خصوصی/عمومی، IPv4/IPv6 و پورت‌ها (بند ۳.۲)", TargetPolicyRules);
+        await Test("Store: بارگذاری + تقدم پوشه‌ی کاربر + گزارش فایل خراب", StoreReloadAndUserOverride);
+        await Test("Store: پارس فهرست و انتخاب پروفایل‌های نیازمند به‌روزرسانی", StoreIndexParseAndDiff);
+        await Test("Store: نگاشت نوع‌های قدیمی به شناسه‌ی پروفایل", StoreLegacyTypeNormalization);
+        await Test("Store: به‌روزرسانی از سرور محلی — ذخیره‌ی سالم و رد فایل خراب", StoreUpdateFromLocalServer);
+        await Test("Store: مقصد در دسترس نیست → پیام روشن، بدون استثنا", StoreUpdateUnreachableGraceful);
 
         Console.WriteLine("──────────────────────────────────────────────");
         TestKit.WriteReport(_report);
@@ -2191,6 +2205,461 @@ internal static class Program
                 Assert(sim.Log.Any(l => l.Contains("setLOGINvalue")), "probe must log in like the browser");
         }
         finally { LocalNet.ResetMci(); }
+    }
+
+    // ───────────── استاندارد NMP-1: پروفایل‌های مودم (فاز ۲ گزارش بازبینی) ─────────────
+
+    private static string ShippedModemsDir => Path.Combine(AppContext.BaseDirectory, "modems");
+    private static string InvalidFixturesDir => Path.Combine(AppContext.BaseDirectory, "fixtures", "invalid");
+
+    private static ModemProfile LoadShipped(string fileName)
+    {
+        string path = Path.Combine(ShippedModemsDir, fileName);
+        Assert(File.Exists(path), "shipped profile missing: " + path);
+        var p = ModemProfileJson.Parse(File.ReadAllText(path));
+        Assert(p != null, "shipped profile must parse: " + fileName);
+        return p!;
+    }
+
+    private static Task ShippedProfilesValid()
+    {
+        Assert(Directory.Exists(ShippedModemsDir), "modems folder must be copied next to tests: " + ShippedModemsDir);
+        var files = Directory.GetFiles(ShippedModemsDir, "*.json")
+            .Where(f => !Path.GetFileName(f).Equals("index.json", StringComparison.OrdinalIgnoreCase)).ToList();
+        Assert(files.Count >= 6, "at least 6 shipped profiles expected; got " + files.Count);
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var f in files)
+        {
+            var p = ModemProfileJson.Parse(File.ReadAllText(f));
+            Assert(p != null, "must parse: " + Path.GetFileName(f));
+            var errors = ModemProfileValidator.Validate(p).Where(e => !e.IsWarning).ToList();
+            Assert(errors.Count == 0, Path.GetFileName(f) + " must be valid; first error: " +
+                (errors.Count > 0 ? errors[0].Path + " — " + errors[0].En : ""));
+            ids.Add(p!.Id ?? "");
+        }
+        foreach (var expected in new[] { "mci-lt643", "mci-ha6400", "huawei-lte", "zte-lte", "generic", "mikrotik-routeros-lte" })
+            Assert(ids.Contains(expected), "expected shipped profile id missing: " + expected);
+        return Task.CompletedTask;
+    }
+
+    private static Task ProfileIndexAndHashes()
+    {
+        string indexPath = Path.Combine(ShippedModemsDir, "index.json");
+        Assert(File.Exists(indexPath), "index.json must ship with profiles");
+        var entries = ModemProfileStore.ParseIndex(File.ReadAllText(indexPath));
+        Assert(entries != null && entries.Count >= 6, "index must parse with ≥6 entries");
+        foreach (var e in entries!)
+        {
+            string file = Path.Combine(ShippedModemsDir, e.File);
+            Assert(File.Exists(file), "indexed file missing: " + e.File);
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            string actual = Convert.ToHexString(sha.ComputeHash(File.ReadAllBytes(file))).ToLowerInvariant();
+            Assert(actual == e.Sha256, $"sha256 mismatch for {e.File}: index={e.Sha256} actual={actual}");
+        }
+        return Task.CompletedTask;
+    }
+
+    private static Task InvalidFixturesRejected()
+    {
+        Assert(Directory.Exists(InvalidFixturesDir), "invalid fixtures must be copied next to tests");
+        var files = Directory.GetFiles(InvalidFixturesDir, "*.json");
+        Assert(files.Length >= 6, "6 invalid fixtures expected; got " + files.Length);
+        foreach (var f in files)
+        {
+            var p = ModemProfileJson.Parse(File.ReadAllText(f));
+            Assert(p != null, "fixture must be valid JSON (invalidity is semantic): " + Path.GetFileName(f));
+            var errors = ModemProfileValidator.Validate(p).Where(e => !e.IsWarning).ToList();
+            Assert(errors.Count > 0, "invalid fixture must be rejected: " + Path.GetFileName(f));
+        }
+        // هر ایراد باید در مسیر درست گزارش شود (بند ۴: «پروفایل + مسیر + دلیل»)
+        string PathOf(string name, Func<ProfileValidationError, bool> pred)
+        {
+            var p = ModemProfileJson.Parse(File.ReadAllText(Path.Combine(InvalidFixturesDir, name)))!;
+            var errs = ModemProfileValidator.Validate(p).Where(pred).ToList();
+            return errs.Count > 0 ? errs[0].Path : "";
+        }
+        Assert(PathOf("public-host.json", e => e.Path.StartsWith("connection.defaultHosts")).Length > 0, "public host must fail at connection.defaultHosts");
+        Assert(PathOf("header-injection.json", e => e.Path.StartsWith("connection.defaultHeaders")).Length > 0, "CRLF header must fail at connection.defaultHeaders");
+        Assert(PathOf("ambiguous-extract.json", e => e.Path.Contains("extract")).Length > 0, "ambiguous extract must fail at the extract path");
+        Assert(PathOf("duplicate-step-ids.json", e => e.En.Contains("duplicate step id")).Length > 0, "duplicate step id must be reported");
+        Assert(PathOf("capability-mismatch.json", e => e.Path == "capabilities.signal").Length > 0, "capability without command must fail at capabilities.signal");
+        Assert(PathOf("bad-retry-ref.json", e => e.En.Contains("retry target")).Length > 0, "missing retry target must be reported");
+        return Task.CompletedTask;
+    }
+
+    private static Task UnknownFormatVersionRejected()
+    {
+        var p = LoadShipped("LT643.json");
+        p.FormatVersion = 2;
+        var errors = ModemProfileValidator.Validate(p);
+        Assert(errors.Any(e => e.Path == "formatVersion" && !e.IsWarning), "formatVersion 2 must be rejected");
+        p.FormatVersion = 1;
+        p.Format = "something-else";
+        errors = ModemProfileValidator.Validate(p);
+        Assert(errors.Any(e => e.Path == "format" && !e.IsWarning), "wrong format string must be rejected");
+        return Task.CompletedTask;
+    }
+
+    private static Task DangerousCommandNeedsPolicy()
+    {
+        var p = LoadShipped("LT643.json");
+        Assert(!ModemProfileValidator.HasErrors(ModemProfileValidator.Validate(p)), "shipped LT643 must be valid before mutation");
+
+        p.Safety!.CommandPolicy = null;
+        var errors = ModemProfileValidator.Validate(p);
+        Assert(errors.Any(e => e.Path.StartsWith("safety.commandPolicy") && !e.IsWarning),
+            "reboot without commandPolicy must be rejected (بند ۵)");
+
+        p = LoadShipped("LT643.json");
+        p.Commands!["reboot"].Confirm = null;
+        errors = ModemProfileValidator.Validate(p);
+        Assert(errors.Any(e => e.Path.StartsWith("commands.reboot.confirm") && !e.IsWarning),
+            "reboot without confirm must be rejected");
+
+        p = LoadShipped("LT643.json");
+        p.Commands!["reboot"].OnIndeterminate = "resend-anyway";
+        errors = ModemProfileValidator.Validate(p);
+        Assert(errors.Any(e => e.Path.Contains("onIndeterminate") && !e.IsWarning),
+            "blind resend on indeterminate must be rejected (بند ۵)");
+
+        p = LoadShipped("LT643.json");
+        p.Safety!.ForbiddenRequestPatterns = null;
+        errors = ModemProfileValidator.Validate(p);
+        Assert(errors.Any(e => e.Path.StartsWith("safety.forbiddenRequestPatterns") && !e.IsWarning),
+            "reboot without factory-reset forbidden pattern must be rejected");
+        return Task.CompletedTask;
+    }
+
+    private static Task MetricValidationRules()
+    {
+        var p = LoadShipped("LT643.json");
+        p.Metrics!["fooBar"] = new MetricSpec
+        {
+            Type = "number", Unit = "dB", Direction = "higher-is-better",
+            NullBehavior = "unknown", Technologies = new List<string> { "lte" }
+        };
+        var q = p.Metrics["rsrp"].Quality!;
+        q.Excellent = -120; q.Good = -110; q.Fair = -100; // برای higher-is-better باید excellent ≥ good ≥ fair
+        p.Metrics["sinr"].MinValid = 50; p.Metrics["sinr"].MaxValid = -50;
+        var errors = ModemProfileValidator.Validate(p);
+        Assert(errors.Any(e => e.Path == "metrics.fooBar" && !e.IsWarning), "unknown metric name must be rejected");
+        Assert(errors.Any(e => e.Path.StartsWith("metrics.rsrp.quality") && !e.IsWarning), "wrong quality ordering must be rejected");
+        Assert(errors.Any(e => e.Path == "metrics.sinr" && !e.IsWarning), "minValid ≥ maxValid must be rejected");
+        return Task.CompletedTask;
+    }
+
+    private static Task LoginVariableAndCycleChecks()
+    {
+        // استفاده از متغیر تعریف‌نشده
+        string json1 = """
+        {"format":"netsanj.modem-profile","formatVersion":1,"id":"t-var","profileVersion":"1.0.0",
+         "label":{"fa":"تست","en":"Test"},"technology":"lte",
+         "connection":{"transport":"http","style":"form-html","defaultHosts":["192.168.1.1"],"defaultPort":80},
+         "auth":{"method":"form-session","login":{"totalTimeoutMs":5000,"steps":[
+           {"id":"s1","request":{"method":"POST","path":"/login.cgi","body":"u={username}&t={stok}"}}]}},
+         "capabilities":{"signal":false,"usage":false,"devices":false,"wan":false,"uptime":false,"reboot":false},
+         "commands":{}}
+        """;
+        var p1 = ModemProfileJson.Parse(json1);
+        Assert(p1 != null, "json1 must parse");
+        var e1 = ModemProfileValidator.Validate(p1);
+        Assert(e1.Any(e => !e.IsWarning && e.En.Contains("undefined")), "use of undefined {stok} must be rejected (بند ۳.۴)");
+
+        // چرخه‌ی then بین دو مرحله
+        string json2 = """
+        {"format":"netsanj.modem-profile","formatVersion":1,"id":"t-cycle","profileVersion":"1.0.0",
+         "label":{"fa":"تست","en":"Test"},"technology":"lte",
+         "connection":{"transport":"http","style":"form-html","defaultHosts":["192.168.1.1"],"defaultPort":80},
+         "auth":{"method":"form-session","login":{"totalTimeoutMs":5000,"steps":[
+           {"id":"aa","request":{"method":"GET","path":"/a"},"branches":[{"when":{"var":"username","exists":true},"then":"bb"}]},
+           {"id":"bb","request":{"method":"GET","path":"/b"},"branches":[{"when":{"var":"username","exists":true},"then":"aa"}]}]}},
+         "capabilities":{"signal":false,"usage":false,"devices":false,"wan":false,"uptime":false,"reboot":false},
+         "commands":{}}
+        """;
+        var p2 = ModemProfileJson.Parse(json2);
+        Assert(p2 != null, "json2 must parse");
+        var e2 = ModemProfileValidator.Validate(p2);
+        Assert(e2.Any(e => !e.IsWarning && e.En.Contains("cycle")), "then cycle must be rejected (بند ۳.۴)");
+
+        // retry بدون سقف
+        string json3 = """
+        {"format":"netsanj.modem-profile","formatVersion":1,"id":"t-retry","profileVersion":"1.0.0",
+         "label":{"fa":"تست","en":"Test"},"technology":"lte",
+         "connection":{"transport":"http","style":"form-html","defaultHosts":["192.168.1.1"],"defaultPort":80},
+         "auth":{"method":"form-session","login":{"totalTimeoutMs":5000,"steps":[
+           {"id":"aa","request":{"method":"GET","path":"/a"},
+            "extract":{"st":{"from":"status"}},
+            "branches":[{"when":{"var":"st","equals":"2"},"retry":"aa"}]}]}},
+         "capabilities":{"signal":false,"usage":false,"devices":false,"wan":false,"uptime":false,"reboot":false},
+         "commands":{}}
+        """;
+        var p3 = ModemProfileJson.Parse(json3);
+        Assert(p3 != null, "json3 must parse");
+        var e3 = ModemProfileValidator.Validate(p3);
+        Assert(e3.Any(e => !e.IsWarning && e.En.Contains("maxRetries")), "retry without maxRetries must be rejected (بند ۳.۴)");
+        return Task.CompletedTask;
+    }
+
+    private static Task VariableResolverSecurity()
+    {
+        var vars = new Dictionary<string, string?>
+        {
+            ["username"] = "admin",
+            ["password"] = "p@ss&word",
+            ["evil"] = "x\r\nX-Injected: yes"
+        };
+        // Query/Form — رمزگذاری کامل
+        var q = VariableResolver.Resolve("u={username}&p={password}", vars, VariableContext.Query);
+        Assert(q.Ok && q.Value == "u=admin&p=p%40ss%26word", "query encoding failed: " + q.Value);
+        // متغیر ناشناخته — فقط «نام» گزارش می‌شود
+        var u = VariableResolver.Resolve("/a/{stok}/b", vars, VariableContext.Path);
+        Assert(!u.Ok && u.UnknownVariable == "stok" && !u.ErrorFa.Contains("p@ss"), "unknown variable must fail without leaking values");
+        // Path Traversal — هم از مقدار هم از خود قالب
+        var t1 = VariableResolver.Resolve("a/../b", vars, VariableContext.Path);
+        Assert(!t1.Ok, "literal .. in path must be rejected");
+        vars["seg"] = "a/b";
+        var t2 = VariableResolver.Resolve("/x/{seg}", vars, VariableContext.Path);
+        Assert(!t2.Ok, "slash in path variable must be rejected");
+        // Header Injection
+        var h = VariableResolver.Resolve("{evil}", vars, VariableContext.Header);
+        Assert(!h.Ok, "CR/LF in header variable must be rejected");
+        // سقف طول
+        var longT = VariableResolver.Resolve(new string('a', 1100), vars, VariableContext.Literal);
+        Assert(!longT.Ok, "over-long output must be rejected");
+        // جانگهدارها و حذف راز از لاگ
+        var names = VariableResolver.ExtractPlaceholders("/{aa}/{bb}/{aa}");
+        Assert(names.Count == 2 && names[0] == "aa" && names[1] == "bb", "placeholder extraction failed");
+        string redacted = VariableResolver.RedactSecrets("log p@ss&word end", vars);
+        Assert(!redacted.Contains("p@ss&word") && redacted.Contains("***"), "password must be redacted from logs");
+        return Task.CompletedTask;
+    }
+
+    private static Task TargetPolicyRules()
+    {
+        // IPv4
+        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("192.168.1.1")), "192.168/16 must be private");
+        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("10.0.0.5")), "10/8 must be private");
+        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("172.16.0.1")), "172.16/12 must be private");
+        Assert(!ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("172.32.0.1")), "172.32/16 must NOT be private");
+        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("127.0.0.1")), "loopback must be allowed");
+        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("169.254.1.1")), "link-local must be allowed");
+        Assert(!ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("8.8.8.8")), "public IP must be rejected");
+        // IPv6
+        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("::1")), "::1 must be allowed");
+        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("fe80::1")), "fe80::/10 must be allowed");
+        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("fd00::1")), "fc00::/7 must be allowed");
+        Assert(!ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("2001:4860::8888")), "public IPv6 must be rejected");
+        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("::ffff:192.168.1.1")), "IPv4-mapped private must be unwrapped and allowed");
+        // نام میزبان
+        Assert(ModemTargetPolicy.IsAllowedHostString("192.168.1.1"), "private IP literal must be allowed");
+        Assert(ModemTargetPolicy.IsAllowedHostString("modem"), "single-label hostname must be allowed");
+        Assert(ModemTargetPolicy.IsAllowedHostString("hi.link"), "hi.link must be allowed");
+        Assert(ModemTargetPolicy.IsAllowedHostString("myrouter.local"), ".local must be allowed");
+        Assert(!ModemTargetPolicy.IsAllowedHostString("google.com"), "public FQDN must be rejected");
+        Assert(!ModemTargetPolicy.IsAllowedHostString("a\r\nb"), "CR/LF host must be rejected");
+        Assert(!ModemTargetPolicy.IsAllowedHostString(""), "empty host must be rejected");
+        // پورت و DNS
+        Assert(ModemTargetPolicy.IsAllowedPort(80) && ModemTargetPolicy.IsAllowedPort(443) && ModemTargetPolicy.IsAllowedPort(22), "standard modem ports must be allowed");
+        Assert(!ModemTargetPolicy.IsAllowedPort(445) && !ModemTargetPolicy.IsAllowedPort(25), "non-modem ports must be rejected");
+        Assert(ModemTargetPolicy.AreAllResolvedAddressesAllowed(new[] { IPAddress.Parse("192.168.1.1"), IPAddress.Parse("10.0.0.1") }), "all-private DNS answers must pass");
+        Assert(!ModemTargetPolicy.AreAllResolvedAddressesAllowed(new[] { IPAddress.Parse("192.168.1.1"), IPAddress.Parse("8.8.8.8") }), "mixed DNS answers must fail (ضد rebinding)");
+        Assert(!ModemTargetPolicy.AreAllResolvedAddressesAllowed(Array.Empty<IPAddress>()), "empty DNS answers must fail");
+        return Task.CompletedTask;
+    }
+
+    private static Task StoreReloadAndUserOverride()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "netsanj-test-" + Guid.NewGuid().ToString("N"));
+        Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", dir);
+        try
+        {
+            string userModems = Path.Combine(dir, "modems");
+            Directory.CreateDirectory(userModems);
+            // نسخه‌ی کاربر از LT643 با برچسب متفاوت — باید بر نسخه‌ی داخلی مقدم شود
+            var lt = LoadShipped("LT643.json");
+            lt.Label = new BilingualText { Fa = "LT643 سفارشی کاربر", En = "User custom LT643" };
+            File.WriteAllText(Path.Combine(userModems, "LT643.json"),
+                System.Text.Json.JsonSerializer.Serialize(lt, new System.Text.Json.JsonSerializerOptions
+                { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+            // فایل خراب — باید گزارش شود ولی بارگذاری را نکشد
+            File.WriteAllText(Path.Combine(userModems, "broken.json"), "{ not json ");
+            // index.json در پوشه‌ی کاربر — پروفایل نیست و نباید خطا بسازد
+            File.WriteAllText(Path.Combine(userModems, "index.json"), "{}");
+
+            ModemProfileStore.Reload();
+            var got = ModemProfileStore.Get("mci-lt643");
+            Assert(got != null && got.Label!.Fa == "LT643 سفارشی کاربر", "user-dir profile must override built-in by id");
+            Assert(ModemProfileStore.Profiles.Count >= 6, "built-ins must still load alongside user dir; got " + ModemProfileStore.Profiles.Count);
+            Assert(ModemProfileStore.LoadErrors.Any(e => e.File == "broken.json"), "broken user file must be reported in LoadErrors");
+            Assert(!ModemProfileStore.LoadErrors.Any(e => e.File == "index.json"), "index.json must not be treated as a profile");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", null);
+            try { Directory.Delete(dir, true); } catch { }
+            ModemProfileStore.Reload();
+        }
+        return Task.CompletedTask;
+    }
+
+    private static Task StoreIndexParseAndDiff()
+    {
+        string good = "{\"format\":\"netsanj.modem-profile-index\",\"formatVersion\":1,\"profiles\":[" +
+            "{\"id\":\"a-one\",\"file\":\"A.json\",\"profileVersion\":\"1.0.0\",\"sha256\":\"" + new string('a', 64) + "\"}," +
+            "{\"id\":\"b-two\",\"file\":\"B.json\",\"profileVersion\":\"2.1.0\",\"sha256\":\"" + new string('b', 64) + "\"}]}";
+        var entries = ModemProfileStore.ParseIndex(good);
+        Assert(entries != null && entries.Count == 2 && entries[1].ProfileVersion == "2.1.0", "valid index must parse");
+        Assert(ModemProfileStore.ParseIndex("{\"format\":\"other\"}") == null, "wrong format must return null");
+        Assert(ModemProfileStore.ParseIndex("{\"format\":\"netsanj.modem-profile-index\",\"formatVersion\":2,\"profiles\":[]}") == null, "unknown index formatVersion must return null");
+        string badSha = "{\"format\":\"netsanj.modem-profile-index\",\"formatVersion\":1,\"profiles\":[" +
+            "{\"id\":\"a-one\",\"file\":\"A.json\",\"profileVersion\":\"1.0.0\",\"sha256\":\"xyz\"}]}";
+        Assert(ModemProfileStore.ParseIndex(badSha) == null, "bad sha256 must return null");
+        string badFile = "{\"format\":\"netsanj.modem-profile-index\",\"formatVersion\":1,\"profiles\":[" +
+            "{\"id\":\"a-one\",\"file\":\"../evil.json\",\"profileVersion\":\"1.0.0\",\"sha256\":\"" + new string('a', 64) + "\"}]}";
+        Assert(ModemProfileStore.ParseIndex(badFile) == null, "path traversal in file name must return null (بند ۳.۲)");
+
+        var current = new Dictionary<string, string?> { ["a-one"] = "1.0.0" }; // b-two «نصب نیست»
+        var upd = ModemProfileStore.ProfilesToUpdate(entries, id => current.TryGetValue(id, out var v) ? v : null);
+        Assert(upd.Count == 1 && upd[0].Id == "b-two", "only missing/outdated profiles must be selected; got " + upd.Count);
+        return Task.CompletedTask;
+    }
+
+    private static Task StoreLegacyTypeNormalization()
+    {
+        Assert(ModemProfileStore.NormalizeLegacyType("huawei") == "huawei-lte", "huawei → huawei-lte");
+        Assert(ModemProfileStore.NormalizeLegacyType("zte") == "zte-lte", "zte → zte-lte");
+        Assert(ModemProfileStore.NormalizeLegacyType("generic") == "generic", "generic stays");
+        Assert(ModemProfileStore.NormalizeLegacyType("mci-lt643") == "mci-lt643", "mci-lt643 stays");
+        Assert(ModemProfileStore.NormalizeLegacyType("") == "" && ModemProfileStore.NormalizeLegacyType(null) == "", "empty stays empty");
+        Assert(ModemProfileStore.NormalizeLegacyType("auto") == "auto", "auto stays");
+        return Task.CompletedTask;
+    }
+
+    private static async Task StoreUpdateFromLocalServer()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "netsanj-test-" + Guid.NewGuid().ToString("N"));
+        Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", dir);
+        try
+        {
+            string profileJson =
+                "{\"format\":\"netsanj.modem-profile\",\"formatVersion\":1,\"id\":\"test-modem-x\",\"profileVersion\":\"1.0.0\"," +
+                "\"label\":{\"fa\":\"مودم تست\",\"en\":\"Test modem\"},\"technology\":\"other\"," +
+                "\"connection\":{\"transport\":\"http\",\"style\":\"html-scrape\",\"defaultHosts\":[\"192.168.1.1\"],\"defaultPort\":80}," +
+                "\"auth\":{\"method\":\"none\"}," +
+                "\"capabilities\":{\"signal\":false,\"usage\":false,\"devices\":false,\"wan\":false,\"uptime\":false,\"reboot\":false}," +
+                "\"commands\":{}}";
+            byte[] goodBytes = Encoding.UTF8.GetBytes(profileJson);
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            string goodSha = Convert.ToHexString(sha.ComputeHash(goodBytes)).ToLowerInvariant();
+            string indexJson = "{\"format\":\"netsanj.modem-profile-index\",\"formatVersion\":1,\"profiles\":[" +
+                "{\"id\":\"test-modem-x\",\"file\":\"GoodProfile.json\",\"profileVersion\":\"1.0.0\",\"sha256\":\"" + goodSha + "\"}," +
+                "{\"id\":\"test-badsha\",\"file\":\"BadSha.json\",\"profileVersion\":\"1.0.0\",\"sha256\":\"" + new string('0', 64) + "\"}," +
+                "{\"id\":\"test-badcontent\",\"file\":\"BadContent.json\",\"profileVersion\":\"1.0.0\",\"sha256\":\"" +
+                Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes("{ not a profile "))).ToLowerInvariant() + "\"}]}";
+            var files = new Dictionary<string, byte[]>
+            {
+                ["index.json"] = Encoding.UTF8.GetBytes(indexJson),
+                ["GoodProfile.json"] = goodBytes,
+                ["BadSha.json"] = Encoding.UTF8.GetBytes("{}"),
+                ["BadContent.json"] = Encoding.UTF8.GetBytes("{ not a profile ")
+            };
+            await using var srv = new ProfileWebServer(files);
+
+            ModemProfileStore.Reload();
+            var res = await ModemProfileStore.UpdateFromGitHubAsync(null, CancellationToken.None, $"http://127.0.0.1:{srv.Port}/");
+            Assert(res.Ok == false, "partial failure must not report full success");
+            Assert(res.Added == 1, "exactly one valid profile must be added; got " + res.Added);
+            Assert(res.FailedFiles.Contains("BadSha.json") && res.FailedFiles.Contains("BadContent.json"),
+                "bad sha and bad content must both be rejected: " + string.Join(",", res.FailedFiles));
+            Assert(File.Exists(Path.Combine(dir, "modems", "GoodProfile.json")), "valid profile must be saved atomically in user dir");
+            Assert(!File.Exists(Path.Combine(dir, "modems", "BadSha.json")), "bad-sha file must never be saved");
+            Assert(ModemProfileStore.Get("test-modem-x") != null, "saved profile must be loaded into the store after update");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", null);
+            try { Directory.Delete(dir, true); } catch { }
+            ModemProfileStore.Reload();
+        }
+    }
+
+    private static async Task StoreUpdateUnreachableGraceful()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "netsanj-test-" + Guid.NewGuid().ToString("N"));
+        Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", dir);
+        try
+        {
+            // پورت بسته روی loopback — اتصال فوراً رد می‌شود؛ نباید استثنا پرتاب شود
+            var res = await ModemProfileStore.UpdateFromGitHubAsync(null, CancellationToken.None, "http://127.0.0.1:1/");
+            Assert(!res.Ok, "unreachable source must report failure");
+            Assert(res.MessageFa.Contains("دست‌نخورده"), "fa message must say profiles were kept: " + res.MessageFa);
+            Assert(res.MessageEn.Length > 0 && res.MessageFa.Length > 0, "both languages must have a message");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", null);
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    /// <summary>سرور HTTP کوچک مسیرمحور برای تست «دریافت پروفایل از گیتهاب» — بدون وابستگی</summary>
+    private sealed class ProfileWebServer : IAsyncDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly Dictionary<string, byte[]> _files;
+        private readonly CancellationTokenSource _cts = new();
+        public int Port { get; }
+
+        public ProfileWebServer(Dictionary<string, byte[]> files)
+        {
+            _files = files;
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _ = Task.Run(Loop);
+        }
+
+        private async Task Loop()
+        {
+            while (!_cts.IsCancellationRequested)
+            {
+                TcpClient c;
+                try { c = await _listener.AcceptTcpClientAsync(_cts.Token); }
+                catch { break; }
+                _ = Task.Run(() => Serve(c));
+            }
+        }
+
+        private async Task Serve(TcpClient client)
+        {
+            using (client)
+            {
+                try
+                {
+                    var s = client.GetStream();
+                    var buf = new byte[8192];
+                    int n = await s.ReadAsync(buf, _cts.Token);
+                    if (n <= 0) return;
+                    string req = Encoding.ASCII.GetString(buf, 0, n);
+                    var parts = req.Split(' ');
+                    string path = parts.Length >= 2 ? parts[1].TrimStart('/') : "";
+                    byte[] body = _files.TryGetValue(path, out var b) ? b : Array.Empty<byte>();
+                    string head = "HTTP/1.1 " + (body.Length > 0 ? "200 OK" : "404 Not Found") +
+                        "\r\nContent-Length: " + body.Length + "\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
+                    await s.WriteAsync(Encoding.ASCII.GetBytes(head), _cts.Token);
+                    if (body.Length > 0) await s.WriteAsync(body, _cts.Token);
+                    await s.FlushAsync(_cts.Token);
+                }
+                catch { }
+            }
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            _cts.Cancel();
+            try { _listener.Stop(); } catch { }
+            return ValueTask.CompletedTask;
+        }
     }
 
     // ───────────── Geo parsers ─────────────

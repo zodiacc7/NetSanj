@@ -1,0 +1,21 @@
+{
+  "format": "netsanj.modem-profile",
+  "formatVersion": 1,
+  "id": "bad-duplicate-steps",
+  "profileVersion": "1.0.0",
+  "label": { "fa": "نمونه‌ی نامعتبر — شناسه‌ی تکراری", "en": "Invalid sample — duplicate step ids" },
+  "technology": "lte",
+  "connection": { "transport": "http", "style": "form-html", "defaultHosts": ["192.168.1.1"], "defaultPort": 80 },
+  "auth": {
+    "method": "form-session",
+    "login": {
+      "totalTimeoutMs": 8000,
+      "steps": [
+        { "id": "login", "request": { "method": "POST", "path": "/login.cgi", "body": "u={username}&p={password}" } },
+        { "id": "login", "request": { "method": "GET", "path": "/status.cgi" } }
+      ]
+    }
+  },
+  "capabilities": { "signal": false, "usage": false, "devices": false, "wan": false, "uptime": false, "reboot": false },
+  "commands": {}
+}

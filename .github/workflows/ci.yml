@@ -24,6 +24,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # استاندارد NMP-1 — خود Schema، پروفایل‌های رسمی + sha256 و نمونه‌های نامعتبر (پیش از build)
+      - name: Validate modem profiles (NMP-1 schema + index)
+        run: |
+          python -m pip install jsonschema --quiet
+          python tools/validate_profiles.py
+
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"

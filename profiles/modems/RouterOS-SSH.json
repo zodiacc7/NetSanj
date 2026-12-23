@@ -2,16 +2,17 @@
   "format": "netsanj.modem-profile",
   "formatVersion": 1,
   "id": "mikrotik-routeros-lte",
-  "profileVersion": "0.1.0",
+  "profileVersion": "0.2.0",
   "label": { "fa": "MikroTik RouterOS (LTE روی SSH)", "en": "MikroTik RouterOS (LTE via SSH)" },
   "vendor": "MikroTik",
   "model": "RouterOS 7.x with an LTE interface",
   "notes": {
-    "fa": "نمونه‌ی آموزشی برای حمل SSH — نشان می‌دهد استاندارد به WEB محدود نیست. فرمان‌ها از مستندات رسمی RouterOS گرفته شده‌اند؛ پیش از استفاده‌ی جدی روی دستگاه واقعی اعتبارسنجی شود. برخی فیلدهای lte monitor بسته به نسخه‌ی RouterOS و مودم LTE ممکن است نباشند.",
-    "en": "Illustrative SSH-transport sample — the standard is not limited to WEB. Commands are taken from the official RouterOS manual; validate on a real device before serious use. Some lte monitor fields may be missing depending on RouterOS version and the LTE modem."
+    "fa": "نمونه‌ی آموزشی برای حمل SSH — نشان می‌دهد استاندارد به WEB محدود نیست. فرمان‌ها از مستندات رسمی RouterOS گرفته شده‌اند؛ پیش از استفاده‌ی جدی روی دستگاه واقعی اعتبارسنجی شود. برخی فیلدهای lte monitor بسته به نسخه‌ی RouterOS و مودم LTE ممکن است نباشند. در نسخه‌ی فعلی نت‌سنج، حمل SSH هنوز پیاده‌سازی نشده و این پروفایل فقط استاندارد را نمایش می‌دهد.",
+    "en": "Illustrative SSH-transport sample — the standard is not limited to WEB. Commands are taken from the official RouterOS manual; validate on a real device before serious use. Some lte monitor fields may be missing depending on RouterOS version and the LTE modem. The current NetSanj build does not implement the SSH transport yet; this profile only demonstrates the standard."
   },
   "technology": "lte",
   "technologyDetail": { "routerOs": "7.x", "management": "ssh-cli" },
+  "x-vendor-doc": "https://help.mikrotik.com/docs/spaces/ROS/pages/30146563/LTE+5G",
 
   "match": {
     "priority": 40,
@@ -97,6 +98,15 @@
       "pendingTimeoutSec": 900,
       "minIntervalSec": 300
     }
+  },
+
+  "metrics": {
+    "rsrp": { "type": "number", "unit": "dBm", "direction": "higher-is-better", "nullBehavior": "unknown",
+              "technologies": ["lte"], "minValid": -140, "maxValid": -44,
+              "quality": { "excellent": -80, "good": -90, "fair": -100 } },
+    "sinr": { "type": "number", "unit": "dB", "direction": "higher-is-better", "nullBehavior": "unknown",
+              "technologies": ["lte"], "minValid": -23, "maxValid": 40,
+              "quality": { "excellent": 20, "good": 13, "fair": 3 } }
   },
 
   "safety": {

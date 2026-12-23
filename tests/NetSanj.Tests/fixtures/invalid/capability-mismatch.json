@@ -1,0 +1,12 @@
+{
+  "format": "netsanj.modem-profile",
+  "formatVersion": 1,
+  "id": "bad-capability-mismatch",
+  "profileVersion": "1.0.0",
+  "label": { "fa": "نمونه‌ی نامعتبر — قابلیت بدون فرمان", "en": "Invalid sample — capability without command" },
+  "technology": "lte",
+  "connection": { "transport": "http", "style": "huawei-xml", "defaultHosts": ["192.168.8.1"], "defaultPort": 80 },
+  "auth": { "method": "none" },
+  "capabilities": { "signal": true, "usage": false, "devices": false, "wan": false, "uptime": false, "reboot": false },
+  "commands": {}
+}

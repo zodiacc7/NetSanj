@@ -223,6 +223,8 @@ public partial class MainWindow : Window
         LocalCheck.Content = Lang.ModemMonitorEnableLbl;
         LblModemType.Text = Lang.ModemTypeLbl;
         ModemTypeHint.Text = Lang.ModemTypeHint;
+        BtnProfilesUpdate.Content = Lang.ProfilesUpdateBtn;
+        BtnProfilesOpen.Content = Lang.ProfilesOpenBtn;
         PopulateModemTypes();
         UpdateModemUiState();
         LblGatewayOverride.Text = Lang.GatewayOverrideLbl;
@@ -615,20 +617,81 @@ public partial class MainWindow : Window
     /// <summary>گزینه‌های نوع مودم — برچسب‌ها دوزبانه‌اند و با تغییر زبان دوباره ساخته می‌شوند</summary>
     private void PopulateModemTypes()
     {
-        string current = _settings.ModemType ?? "";
+        string current = (_settings.ModemType ?? "").Trim();
+        ModemProfileStore.Reload();
         ModemTypeBox.Items.Clear();
         void Add(string tag, string label) =>
             ModemTypeBox.Items.Add(new ComboBoxItem { Content = label, Tag = tag });
+        // برچسب هر نوع از پروفایل مربوط خوانده می‌شود (داده‌محور — استاندارد NMP-1)؛ اگر پروفایل
+        // در دسترس نباشد متن ثابت قبلی به کار می‌رود. «برچسب‌های اجرایی» همان‌های قبلی می‌مانند
+        // تا موتور فعلی پایش مودم بدون تغییر کار کند (مهاجرت کامل = فاز بعدی، پس از تست واقعی).
+        string LabelOf(string profileId, string fallback)
+        {
+            string l = ModemProfileStore.Get(profileId)?.LabelText(Lang.IsFa) ?? "";
+            return l.Length > 0 ? l : fallback;
+        }
         Add("", Lang.ModemTypeNone);
         Add("auto", Lang.ModemTypeAuto);
-        Add("mci-lt643", Lang.ModemTypeLt643);
-        Add("mci-ha6400", Lang.ModemTypeHa6400);
-        Add("huawei", Lang.ModemTypeHuawei);
-        Add("zte", Lang.ModemTypeZte);
-        Add("generic", Lang.ModemTypeGeneric);
+        Add("mci-lt643", LabelOf("mci-lt643", Lang.ModemTypeLt643));
+        Add("mci-ha6400", LabelOf("mci-ha6400", Lang.ModemTypeHa6400));
+        Add("huawei", LabelOf("huawei-lte", Lang.ModemTypeHuawei));
+        Add("zte", LabelOf("zte-lte", Lang.ModemTypeZte));
+        Add("generic", LabelOf("generic", Lang.ModemTypeGeneric));
         ModemTypeBox.SelectedIndex = 1; // auto — پیش‌فرضِ ایمن برای مقادیر ناشناخته
         foreach (ComboBoxItem it in ModemTypeBox.Items)
             if ((it.Tag?.ToString() ?? "") == current) { ModemTypeBox.SelectedItem = it; break; }
+        UpdateProfilesStatusText();
+    }
+
+    /// <summary>وضعیت بارگذاری پروفایل‌ها (استاندارد NMP-1) — تعداد + خطاهای احتمالی</summary>
+    private void UpdateProfilesStatusText()
+    {
+        try
+        {
+            ProfilesStatus.Text = Lang.ProfilesStatusText(
+                ModemProfileStore.Profiles.Count, ModemProfileStore.LoadErrors.Count);
+        }
+        catch { }
+    }
+
+    /// <summary>دریافت پروفایل‌ها از پوشه‌ی رسمی گیتهاب — ناموفق بودن یعنی پروفایل‌های فعلی می‌مانند</summary>
+    private async void BtnProfilesUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        string keep = SelectedModemTypeTag();
+        BtnProfilesUpdate.IsEnabled = false;
+        ProfilesStatus.Text = Lang.ProfilesUpdating;
+        try
+        {
+            var res = await System.Threading.Tasks.Task.Run(() =>
+                ModemProfileStore.UpdateFromGitHubAsync(_settings)).ConfigureAwait(true);
+            PopulateModemTypes(); // برچسب‌ها/پروفایل‌های تازه + حفظ انتخاب
+            foreach (ComboBoxItem it in ModemTypeBox.Items)
+                if ((it.Tag?.ToString() ?? "") == keep) { ModemTypeBox.SelectedItem = it; break; }
+            string msg = Lang.IsFa ? res.MessageFa : res.MessageEn;
+            ProfilesStatus.Text = msg + " — " +
+                Lang.ProfilesStatusText(ModemProfileStore.Profiles.Count, ModemProfileStore.LoadErrors.Count);
+        }
+        catch
+        {
+            ProfilesStatus.Text = Lang.IsFa
+                ? "دریافت از گیتهاب ممکن نشد — پروفایل‌های فعلی دست‌نخورده ماندند"
+                : "Could not fetch from GitHub — existing profiles were kept unchanged";
+        }
+        finally { BtnProfilesUpdate.IsEnabled = true; }
+    }
+
+    private void BtnProfilesOpen_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Directory.CreateDirectory(ModemProfileStore.UserDir);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = ModemProfileStore.UserDir,
+                UseShellExecute = true
+            });
+        }
+        catch { }
     }
 
     private string SelectedModemTypeTag() =>

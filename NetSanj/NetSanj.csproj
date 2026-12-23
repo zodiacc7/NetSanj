@@ -42,4 +42,9 @@
     <InternalsVisibleTo Include="NetSanj.Tests" />
   </ItemGroup>
 
+  <!-- ───── پروفایل‌های مودم (استاندارد NMP-1) — از پوشه‌ی رسمی مخزن profiles/modems کنار برنامه کپی می‌شوند ───── -->
+  <ItemGroup>
+    <Content Include="..\profiles\modems\*.json" Link="modems\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

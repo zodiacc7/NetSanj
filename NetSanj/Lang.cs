@@ -361,8 +361,8 @@ public static class Lang
     public static string ModemMonitorEnableLbl => T("فعال‌سازی پایش مودم", "Enable modem monitoring");
     public static string ModemTypeLbl => T("نوع مودم", "Modem type");
     public static string ModemTypeHint => T(
-        "با فعال بودن پایش مودم و انتخاب نوع مودم، تب «مودم و خانه» نمایش داده می‌شود و سایر تنظیمات مودم زیرمجموعه‌ی همین بخش‌اند.",
-        "When modem monitoring is enabled and a modem type is selected, the “Modem & Home” tab is shown and the other modem settings live under this section.");
+        "با فعال بودن پایش مودم و انتخاب نوع مودم، تب «مودم و خانه» نمایش داده می‌شود و سایر تنظیمات مودم زیرمجموعه‌ی همین بخش‌اند. موتور اجرای کامل پروفایل‌ها (استاندارد NMP-1) در فاز بعدی فعال می‌شود.",
+        "When modem monitoring is enabled and a modem type is selected, the “Modem & Home” tab is shown and the other modem settings live under this section. The full profile execution engine (NMP-1 standard) arrives in the next phase.");
     public static string ModemTypeNone => T("انتخاب نشده (بدون مودم)", "Not selected (no modem)");
     public static string ModemTypeAuto => T("تشخیص خودکار", "Auto-detect");
     public static string ModemTypeLt643 => "MCI LT643 (EG3013TW)";
@@ -370,6 +370,16 @@ public static class Lang
     public static string ModemTypeHuawei => "Huawei";
     public static string ModemTypeZte => "ZTE";
     public static string ModemTypeGeneric => T("سایر (عمومی)", "Other (generic)");
+
+    // ───────────── پروفایل‌های مودم (استاندارد NMP-1) ─────────────
+    public static string ProfilesUpdateBtn => T("دریافت پروفایل‌ها از گیتهاب", "Get profiles from GitHub");
+    public static string ProfilesOpenBtn => T("پوشه‌ی پروفایل‌ها", "Profiles folder");
+    public static string ProfilesUpdating => T("در حال دریافت از گیتهاب…", "Fetching from GitHub…");
+    public static string ProfilesStatusText(int count, int errors) => errors > 0
+        ? T($"{count} پروفایل مودم بارگذاری شد — {errors} فایل نامعتبر رد شد",
+            $"{count} modem profiles loaded — {errors} invalid file(s) rejected")
+        : T($"{count} پروفایل مودم بارگذاری شد (استاندارد NMP-1 — پوشه‌ی گیتهاب: profiles/modems)",
+            $"{count} modem profiles loaded (NMP-1 standard — GitHub folder: profiles/modems)");
 
     // ───────────── ریبوت خودکار مودم MCI ─────────────
     public static string AutoRebootSection => T("ریبوت خودکار مودم MCI", "MCI modem auto-reboot");
