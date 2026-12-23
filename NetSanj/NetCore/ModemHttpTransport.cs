@@ -163,7 +163,7 @@ public static class ModemHttpTransport
             (errors & SslPolicyErrors.RemoteCertificateChainErrors) == 0)
             return false;
 
-        using var cert = certificate as X509Certificate2 ?? new X509Certificate2(certificate);
+        using var cert = new X509Certificate2(certificate);
         var now = DateTime.UtcNow;
         if (now < cert.NotBefore.ToUniversalTime() || now > cert.NotAfter.ToUniversalTime())
             return false;
