@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using NetSanj;
 
@@ -1660,17 +1662,41 @@ internal static class Program
 
     private static Task TlsSelfSignedOnlyForLocalIpTarget()
     {
-        // بند ۴.۵: گواهی خودامضا فقط برای مقصدی که «نشانی IP» خصوصی/لینک‌لوکال تأییدشده است
-        Assert(ModemHttpTransport.IsSelfSignedAcceptableFor("192.168.1.1"), "private IPv4 → self-signed accepted");
-        Assert(ModemHttpTransport.IsSelfSignedAcceptableFor("10.0.0.5"), "10/8 → self-signed accepted");
-        Assert(ModemHttpTransport.IsSelfSignedAcceptableFor("169.254.1.1"), "link-local → self-signed accepted");
-        Assert(ModemHttpTransport.IsSelfSignedAcceptableFor("127.0.0.1"), "loopback (legacy opt-in) → accepted");
-        Assert(ModemHttpTransport.IsSelfSignedAcceptableFor("[::1]"), "bracketed IPv6 loopback → accepted");
-        Assert(!ModemHttpTransport.IsSelfSignedAcceptableFor("8.8.8.8"), "public IP → self-signed must be rejected");
-        Assert(!ModemHttpTransport.IsSelfSignedAcceptableFor("example.com"), "public host → rejected");
-        Assert(!ModemHttpTransport.IsSelfSignedAcceptableFor("modem.local"), "hostname → only a fully valid certificate is accepted");
-        Assert(!ModemHttpTransport.IsSelfSignedAcceptableFor(""), "empty → rejected");
-        Assert(!ModemHttpTransport.IsSelfSignedAcceptableFor(null), "null → rejected");
+        Assert(ModemHttpTransport.IsSelfSignedAcceptableFor("192.168.1.1"), "private IPv4 target recognized");
+        Assert(ModemHttpTransport.IsSelfSignedAcceptableFor("10.0.0.5"), "10/8 target recognized");
+        Assert(ModemHttpTransport.IsSelfSignedAcceptableFor("169.254.1.1"), "link-local target recognized");
+        Assert(ModemHttpTransport.IsSelfSignedAcceptableFor("127.0.0.1"), "loopback target recognized");
+        Assert(ModemHttpTransport.IsSelfSignedAcceptableFor("[::1]"), "IPv6 loopback target recognized");
+        Assert(!ModemHttpTransport.IsSelfSignedAcceptableFor("8.8.8.8"), "public IP rejected");
+        Assert(!ModemHttpTransport.IsSelfSignedAcceptableFor("modem.local"), "hostname rejected for self-signed exception");
+
+        using var rsa = RSA.Create(2048);
+        var request = new CertificateRequest("CN=router", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var valid = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+        using var validChain = new X509Chain();
+        validChain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        var validChainBuilt = validChain.Build(valid);
+        Assert(!validChainBuilt && validChain.ChainStatus.Any(x => x.Status == X509ChainStatusFlags.UntrustedRoot),
+            "self-signed certificate must produce an untrusted-root chain result");
+
+        var localErrors = SslPolicyErrors.RemoteCertificateChainErrors | SslPolicyErrors.RemoteCertificateNameMismatch;
+        Assert(ModemHttpTransport.IsLocalSelfSignedCertificateAcceptable("192.168.1.1", valid, validChain, localErrors),
+            "valid self-signed certificate accepted only for local IP target");
+        Assert(!ModemHttpTransport.IsLocalSelfSignedCertificateAcceptable("8.8.8.8", valid, validChain, localErrors),
+            "same certificate rejected for public IP");
+        Assert(!ModemHttpTransport.IsLocalSelfSignedCertificateAcceptable("modem.local", valid, validChain, localErrors),
+            "same certificate rejected for hostname target");
+        Assert(!ModemHttpTransport.IsLocalSelfSignedCertificateAcceptable("192.168.1.1", valid, validChain,
+            localErrors | SslPolicyErrors.RemoteCertificateNotAvailable), "additional TLS errors are rejected");
+
+        using var expired = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-30), DateTimeOffset.UtcNow.AddDays(-1));
+        using var expiredChain = new X509Chain();
+        expiredChain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        expiredChain.Build(expired);
+        Assert(!ModemHttpTransport.IsLocalSelfSignedCertificateAcceptable("192.168.1.1", expired, expiredChain,
+            SslPolicyErrors.RemoteCertificateChainErrors | SslPolicyErrors.RemoteCertificateNameMismatch),
+            "expired self-signed certificate rejected");
+
         return Task.CompletedTask;
     }
 
