@@ -191,6 +191,16 @@
                                         <TextBlock x:Name="LblGoogle" Grid.Column="1" Text="Google (بین‌الملل)" Margin="8,0,0,0" VerticalAlignment="Center"/>
                                         <TextBlock x:Name="GoogleMs" Grid.Column="2" Text="—" Style="{StaticResource Muted}" VerticalAlignment="Center" FlowDirection="LeftToRight"/>
                                     </Grid>
+                                    <Grid Margin="0,10,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Ellipse x:Name="AltDot" Grid.Column="0" Width="10" Height="10" Fill="#3A4655"/>
+                                        <TextBlock x:Name="LblAlt" Grid.Column="1" Text="Firefox (بین‌الملل — غیرمعمول)" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="AltMs" Grid.Column="2" Text="—" Style="{StaticResource Muted}" VerticalAlignment="Center" FlowDirection="LeftToRight"/>
+                                    </Grid>
                                 </StackPanel>
                             </Border>
                         </StackPanel>
@@ -704,10 +714,17 @@
 
                             <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,16,0,14"/>
 
-                            <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,16,0,14"/>
+                            <TextBlock x:Name="LblLocalSection" Text="پایش مودم" Style="{StaticResource H2}"/>
+                            <CheckBox x:Name="LocalCheck" Content="فعال‌سازی پایش مودم" IsChecked="True" Margin="0,10,0,0"/>
+                            <Grid Margin="0,10,0,0">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="190"/></Grid.ColumnDefinitions>
+                                <TextBlock x:Name="LblModemType" Grid.Column="0" Text="نوع مودم" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="ModemTypeBox" Grid.Column="1" SelectionChanged="ModemType_SelectionChanged"/>
+                            </Grid>
+                            <TextBlock x:Name="ModemTypeHint" Style="{StaticResource Muted}" Margin="0,6,0,0" TextWrapping="Wrap"
+                                       Text="با فعال بودن پایش مودم و انتخاب نوع مودم، تب «مودم و خانه» نمایش داده می‌شود و سایر تنظیمات مودم زیرمجموعه‌ی همین بخش‌اند."/>
 
-                            <TextBlock x:Name="LblLocalSection" Text="شبکه محلی و مودم" Style="{StaticResource H2}"/>
-                            <CheckBox x:Name="LocalCheck" Content="تست مودم و سیگنال وای‌فای (بدون مصرف اینترنت)" IsChecked="True" Margin="0,10,0,0"/>
+                            <StackPanel x:Name="ModemSettingsPanel" Margin="0,4,0,0">
                             <Grid Margin="0,10,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -753,18 +770,35 @@
 
                             <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,16,0,14"/>
 
-                            <TextBlock x:Name="LblAutoRebootSection" Text="ریبوت خودکار مودم MCI" Style="{StaticResource H2}"/>
-                            <CheckBox x:Name="AutoRebootCheck" Content="فعال‌سازی ریبوت خودکار هنگام قطعی اینترنت خارجی" Margin="0,10,0,0"/>
-                            <Grid Margin="0,8,0,0">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
-                                <TextBlock x:Name="LblAutoRebootMinutes" Grid.Column="0" Text="مدت قطعی پیوسته قبل از ریبوت (دقیقه)" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
-                                <TextBox x:Name="AutoRebootMinutesBox" Grid.Column="1" Text="5" PreviewTextInput="ProxyPort_PreviewTextInput"/>
-                            </Grid>
-                            <TextBlock x:Name="AutoRebootNote" Style="{StaticResource Muted}" Margin="0,6,0,0" TextWrapping="Wrap"
-                                       Text="فقط با قطع کامل تست‌های خارجی و پاسخ‌گویی Gateway. حداکثر ۲ بار در ۶ ساعت و با فاصله حداقل ۳ ساعت؛ فقط ریبوت نرم، بدون بازنشانی کارخانه."/>
-                            <TextBlock x:Name="LblAutoRebootStatusTitle" Style="{StaticResource Muted}" FontWeight="SemiBold" Margin="0,12,0,0" TextWrapping="Wrap"
-                                       Text="وضعیت ریبوت خودکار"/>
-                            <TextBlock x:Name="AutoRebootStatus" Style="{StaticResource Muted}" Margin="0,4,0,0" TextWrapping="Wrap" Text=""/>
+                                <TextBlock x:Name="LblAutoRebootSection" Text="ریبوت خودکار مودم MCI" Style="{StaticResource H2}"/>
+                                <CheckBox x:Name="AutoRebootCheck" Content="فعال‌سازی ریبوت خودکار هنگام قطعی اینترنت خارجی" Margin="0,10,0,0"/>
+                                <Grid Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="LblAutoRebootMinutes" Grid.Column="0" Text="مدت قطعی پیوسته قبل از ریبوت (دقیقه)" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
+                                    <TextBox x:Name="AutoRebootMinutesBox" Grid.Column="1" Text="5" PreviewTextInput="ProxyPort_PreviewTextInput"/>
+                                </Grid>
+                                <Grid Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="LblAutoRebootMax" Grid.Column="0" Text="حداکثر ریبوت در ۶ ساعت" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
+                                    <TextBox x:Name="AutoRebootMaxBox" Grid.Column="1" Text="2" PreviewTextInput="ProxyPort_PreviewTextInput"/>
+                                </Grid>
+                                <Grid Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="LblAutoRebootGap" Grid.Column="0" Text="حداقل فاصله بین دو ریبوت (ساعت)" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
+                                    <TextBox x:Name="AutoRebootGapBox" Grid.Column="1" Text="3" PreviewTextInput="ProxyPort_PreviewTextInput"/>
+                                </Grid>
+                                <Grid Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="LblAutoRebootDaily" Grid.Column="0" Text="حداکثر ریبوت در ۲۴ ساعت (۰ = بدون سقف)" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
+                                    <TextBox x:Name="AutoRebootDailyBox" Grid.Column="1" Text="0" PreviewTextInput="ProxyPort_PreviewTextInput"/>
+                                </Grid>
+                                <CheckBox x:Name="AutoRebootDryRunCheck" Content="حالت آزمایشی (Dry Run) — فقط گزارش تصمیم، بدون ارسال فرمان" Margin="0,10,0,0"/>
+                                <TextBlock x:Name="AutoRebootNote" Style="{StaticResource Muted}" Margin="0,6,0,0" TextWrapping="Wrap"
+                                           Text="فقط با قطع کامل تست‌های خارجی و پاسخ‌گویی Gateway. سقف‌ها و فاصله‌ها قابل تنظیم‌اند؛ فقط ریبوت نرم، بدون بازنشانی کارخانه."/>
+                                <TextBlock x:Name="LblAutoRebootStatusTitle" Style="{StaticResource Muted}" FontWeight="SemiBold" Margin="0,12,0,0" TextWrapping="Wrap"
+                                           Text="وضعیت ریبوت خودکار"/>
+                                <TextBlock x:Name="AutoRebootStatus" Style="{StaticResource Muted}" Margin="0,4,0,0" TextWrapping="Wrap" Text=""/>
+                            </StackPanel>
 
                             <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,16,0,14"/>
 

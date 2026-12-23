@@ -298,6 +298,93 @@ public static class Net
         catch { return false; }
     }
 
+    // ───────────── تست HTTP با راستی‌آزمایی پاسخ (مقاوم در برابر جعل فایروال) ─────────────
+
+    /// <summary>
+    /// درخواست GET که فقط با کد وضعیت و محتوای مورد انتظار «موفق» حساب می‌شود.
+    /// فایروال ممکن است به‌جای پاسخ واقعی سایت‌های معتبر، پاسخ جعلی (مثلاً 200 به‌جای 204) بدهد؛
+    /// این متد چنین پاسخی را ناموفق می‌داند تا قطعی واقعی پنهان نماند.
+    /// </summary>
+    public static async Task<(bool ok, double ms, string err)> HttpProbeAsync(
+        string host, int port, bool tls, string path, int expectCode, string expectBodyContains, CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            using var tcp = new TcpClient { NoDelay = true };
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(Math.Max(800, TimeoutMs));
+            await tcp.ConnectAsync(host, port, cts.Token);
+            Stream s = tcp.GetStream();
+            if (tls)
+            {
+                var ssl = new SslStream(s, false);
+                await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = host }, cts.Token);
+                s = ssl;
+            }
+
+            string req = $"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: NetSanj/1.7\r\nAccept: */*\r\nConnection: close\r\n\r\n";
+            var data = Encoding.ASCII.GetBytes(req);
+            await s.WriteAsync(data, cts.Token);
+            await s.FlushAsync(cts.Token);
+
+            // ۱) خواندن تا انتهای هدر (حداکثر ۱۶ کیلوبایت)
+            var buf = new byte[16384];
+            int total = 0;
+            int headerEnd = -1;
+            while (headerEnd < 0 && total < buf.Length)
+            {
+                int n = await s.ReadAsync(buf.AsMemory(total), cts.Token);
+                if (n <= 0) break;
+                total += n;
+                headerEnd = HeaderEndIndex(buf, total);
+            }
+            if (headerEnd < 0) return (false, -1, "پاسخ نامعتبر");
+            sw.Stop();
+
+            string head = Encoding.ASCII.GetString(buf, 0, headerEnd);
+            var statusParts = head.Split("\r\n")[0].Split(' ');
+            int code = statusParts.Length >= 2 && int.TryParse(statusParts[1], out int c) ? c : -1;
+            if (expectCode > 0 && code != expectCode)
+                return (false, -1, "HTTP " + code + " (انتظار " + expectCode + ")");
+
+            // ۲) بدنه: یا بر اساس Content-Length یا تا بسته شدن اتصال (Connection: close)
+            int contentLen = ContentLength(head);
+            int bodyStart = headerEnd + 4;
+            if (contentLen >= 0)
+            {
+                int need = Math.Min(contentLen, buf.Length - bodyStart);
+                while (total - bodyStart < need)
+                {
+                    int n = await s.ReadAsync(buf.AsMemory(total), cts.Token);
+                    if (n <= 0) break;
+                    total += n;
+                }
+            }
+            else
+            {
+                while (total < buf.Length)
+                {
+                    int n = await s.ReadAsync(buf.AsMemory(total), cts.Token);
+                    if (n <= 0) break;
+                    total += n;
+                }
+            }
+
+            if (expectBodyContains.Length > 0)
+            {
+                string body = Encoding.UTF8.GetString(buf, bodyStart, Math.Max(0, total - bodyStart));
+                if (!body.Contains(expectBodyContains, StringComparison.OrdinalIgnoreCase))
+                    return (false, -1, "محتوای پاسخ مورد انتظار نبود (احتمال پاسخ جعلی فایروال)");
+            }
+            return (true, sw.Elapsed.TotalMilliseconds, "");
+        }
+        catch (OperationCanceledException) { return (false, -1, "تایم‌اوت"); }
+        catch (AuthenticationException) { return (false, -1, "خطای TLS"); }
+        catch (SocketException se) { return (false, -1, "خطای شبکه (" + se.SocketErrorCode + ")"); }
+        catch (Exception ex) { return (false, -1, ex.GetType().Name); }
+    }
+
     // ───────────── مدل بدون اتصال (برای مقاصد گوناگون) ─────────────
 
     /// <summary>زمان TCP+TLS+پاسخ برای یک درخواست کامل؛ اتصال بسته می‌شود.</summary>

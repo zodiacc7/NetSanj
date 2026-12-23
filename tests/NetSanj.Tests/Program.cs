@@ -113,6 +113,12 @@ internal static class Program
         await Test("Policy: وقتی همه شرایط هست Allow می‌دهد", PolicyAllowWhenAllConditions);
         await Test("Uptime: پارس متن Uptime مودم", UptimeParsing);
         await Test("Pool: بیست درخواست هم‌زمان روی یک مقصد — همه موفق", PoolConcurrentRequests);
+        await Test("ModemUI: پایش مودم فقط با فعال‌سازی + انتخاب نوع فعال می‌شود", ModemMonitoringActiveMatrix);
+        await Test("Settings: فایل قدیمی بدون کلید ModemType → مهاجرت به auto", LegacySettingsMigration);
+        await Test("Policy: سقف‌ها و فاصله‌ی سفارشی کاربر (Limits) اعمال می‌شوند", PolicyCustomLimits);
+        await Test("Policy: سقف روزانه‌ی ریبوت (MaxPerDay) و ۰ = بدون سقف", PolicyDailyCap);
+        await Test("Policy: حالت آزمایشی (Dry Run) هرگز Allow نمی‌شود", PolicyDryRun);
+        await Test("Intl: راستی‌آزمایی سخت‌گیرانه — پاسخ جعلی فایروال رد می‌شود", HttpProbeStrictVerification);
 
         Console.WriteLine("──────────────────────────────────────────────");
         TestKit.WriteReport(_report);
@@ -381,12 +387,16 @@ internal static class Program
                             "json" => JsonResponse(),
                             "lte" => LtePageResponse(),
                             "401" => Encoding.ASCII.GetBytes("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                            // پاسخ درست مقصد سوم (Firefox): ‏200 با بدنه‌ی «success» — برای تست راستی‌آزمایی سخت‌گیرانه
+                            "success-text" => Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nsuccess\n"),
+                            // پاسخ جعلی فایروال: ‏200 با بدنه‌ی اشتباه به‌جای محتوای مورد انتظار
+                            "forged" => Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nFORGED!"),
                             _ => Encoding.ASCII.GetBytes("HTTP/1.1 204 No Content\r\nConnection: keep-alive\r\n\r\n"),
                         };
                         await s.WriteAsync(resp, _cts.Token);
                         await s.FlushAsync(_cts.Token);
 
-                        if (_mode is "close" or "body" or "json" or "401" or "lte") return;   // هر اتصال یک پاسخ، سپس بسته می‌شود
+                        if (_mode is "close" or "body" or "json" or "401" or "lte" or "success-text" or "forged") return;   // هر اتصال یک پاسخ، سپس بسته می‌شود
                     }
                 }
                 catch { /* لغو یا بستن اتصال */ }
@@ -1632,6 +1642,156 @@ internal static class Program
         var again = await Net.OneShotAsync("127.0.0.1", server.Port, false, "/", CancellationToken.None);
         Assert(again.ok, "pool must stay healthy after the burst");
         Net.ResetPool();
+    }
+
+    // ─────────── پایش مودم و ریبوت کامل (۱.۷.۰) ───────────
+
+    private static Task ModemMonitoringActiveMatrix()
+    {
+        // تب مودم فقط با فعال بودن «پایش مودم» و انتخاب نوع مودم دیده می‌شود (شرط صریح کاربر)
+        var s = new AppSettings { LocalEnabled = true, ModemType = "" };
+        Assert(!s.ModemMonitoringActive, "نوع مودم انتخاب نشده → پایش غیرفعال");
+        s.ModemType = "auto";
+        Assert(s.ModemMonitoringActive, "فعال + auto → فعال");
+        s.ModemType = "mci-lt643";
+        Assert(s.ModemMonitoringActive, "فعال + mci-lt643 → فعال");
+        s.LocalEnabled = false;
+        Assert(!s.ModemMonitoringActive, "پایش خاموش → غیرفعال حتی با نوع انتخاب‌شده");
+        s.LocalEnabled = true;
+        s.ModemType = " ";
+        Assert(!s.ModemMonitoringActive, "نوع فقط فاصله → مثل انتخاب‌نشده");
+        return Task.CompletedTask;
+    }
+
+    private static Task LegacySettingsMigration()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "netsanj-test-" + Guid.NewGuid().ToString("N"));
+        Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", dir);
+        try
+        {
+            Directory.CreateDirectory(dir);
+            string path = Path.Combine(dir, "settings.json");
+
+            // ۱) فایل قدیمی بدون کلید ModemType → auto تا کاربران قبلی تب مودم را از دست ندهند
+            File.WriteAllText(path, "{\"LocalEnabled\":true,\"Language\":\"fa\"}");
+            var s1 = SettingsStore.Load();
+            Assert(s1.ModemType == "auto", "legacy file must migrate to auto; got '" + s1.ModemType + "'");
+            Assert(s1.ModemMonitoringActive, "legacy user keeps the modem tab");
+
+            // ۲) انتخاب صریح «بدون مودم» باید بماند و تب پنهان بماند
+            File.WriteAllText(path, "{\"LocalEnabled\":true,\"ModemType\":\"\"}");
+            var s2 = SettingsStore.Load();
+            Assert(s2.ModemType == "", "explicit empty choice must survive; got '" + s2.ModemType + "'");
+            Assert(!s2.ModemMonitoringActive, "explicit none → tab hidden");
+
+            // ۳) نوع انتخاب‌شده‌ی صریح دست نمی‌خورد
+            File.WriteAllText(path, "{\"LocalEnabled\":true,\"ModemType\":\"mci-ha6400\"}");
+            var s3 = SettingsStore.Load();
+            Assert(s3.ModemType == "mci-ha6400", "explicit type must be preserved; got '" + s3.ModemType + "'");
+
+            // ۴) نصب تازه (بدون فایل) → نوع انتخاب نشده، تب پنهان
+            File.Delete(path);
+            var s4 = SettingsStore.Load();
+            Assert(s4.ModemType == "", "fresh install must have no modem type; got '" + s4.ModemType + "'");
+            return Task.CompletedTask;
+        }
+        finally { Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", null); }
+    }
+
+    private static Task PolicyCustomLimits()
+    {
+        // فاصله‌ی سفارشی ۱ ساعت: ریبوت ۲ ساعت پیش → آزاد (پیش‌فرض ۳ ساعت بود و می‌بست)
+        var c = new AutoRebootController(new[] { T0.AddHours(-2) })
+        { Limits = new RebootLimits { MaxPerWindow = 2, MinGap = TimeSpan.FromHours(1), MaxPerDay = 0 } };
+        c.ObserveExternal(true, false, T0.AddMinutes(-6));
+        var r1 = c.Evaluate(GoodFacts(), T0);
+        Assert(r1 == RebootBlockReason.Allow, "custom 1h gap must allow a reboot 2h later; got " + r1);
+
+        // سقف سفارشی ۱ در ۶ ساعت: همان تاریخچه → سقف پر (پیش‌فرض ۲ بود و آزاد می‌داد)
+        var c2 = new AutoRebootController(new[] { T0.AddHours(-2) })
+        { Limits = new RebootLimits { MaxPerWindow = 1, MinGap = TimeSpan.FromHours(1) } };
+        c2.ObserveExternal(true, false, T0.AddMinutes(-6));
+        var r2 = c2.Evaluate(GoodFacts(), T0);
+        Assert(r2 == RebootBlockReason.RateLimited, "custom max-per-window=1 must rate-limit; got " + r2);
+
+        // فاصله‌ی سفارشی هنوز اعمال می‌شود: ریبوت ۳۰ دقیقه پیش → Cooldown
+        var c3 = new AutoRebootController(new[] { T0.AddMinutes(-30) })
+        { Limits = new RebootLimits { MaxPerWindow = 2, MinGap = TimeSpan.FromHours(1) } };
+        c3.ObserveExternal(true, false, T0.AddMinutes(-6));
+        var r3 = c3.Evaluate(GoodFacts(), T0);
+        Assert(r3 == RebootBlockReason.CooldownActive, "custom 1h gap must still block 30min later; got " + r3);
+
+        // محدودیت‌های پیش‌فرض دست‌نخورده‌اند (رفتار ۱.۶ حفظ شده)
+        var c4 = new AutoRebootController(new[] { T0.AddHours(-1) });
+        c4.ObserveExternal(true, false, T0.AddMinutes(-6));
+        var r4 = c4.Evaluate(GoodFacts(), T0);
+        Assert(r4 == RebootBlockReason.CooldownActive, "default 3h gap must remain; got " + r4);
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicyDailyCap()
+    {
+        // دو ریبوت در ۲۴ ساعت اخیر (خارج از پنجره‌ی ۶ ساعته) → سقف روزانه‌ی ۲ پر است
+        var c = new AutoRebootController(new[] { T0.AddHours(-10), T0.AddHours(-8) })
+        { Limits = new RebootLimits { MaxPerWindow = 5, MinGap = TimeSpan.FromHours(1), MaxPerDay = 2 } };
+        c.ObserveExternal(true, false, T0.AddMinutes(-6));
+        var r1 = c.Evaluate(GoodFacts(), T0);
+        Assert(r1 == RebootBlockReason.DailyLimitReached, "2 reboots in 24h must hit the daily cap; got " + r1);
+
+        // ۰ = بدون سقف روزانه → همان تاریخچه آزاد است
+        var c2 = new AutoRebootController(new[] { T0.AddHours(-10), T0.AddHours(-8) })
+        { Limits = new RebootLimits { MaxPerWindow = 5, MinGap = TimeSpan.FromHours(1), MaxPerDay = 0 } };
+        c2.ObserveExternal(true, false, T0.AddMinutes(-6));
+        var r2 = c2.Evaluate(GoodFacts(), T0);
+        Assert(r2 == RebootBlockReason.Allow, "daily cap 0 must mean no cap; got " + r2);
+
+        // یک ریبوت در ۲۴ ساعت با سقف ۲ → هنوز جا هست
+        var c3 = new AutoRebootController(new[] { T0.AddHours(-10) })
+        { Limits = new RebootLimits { MaxPerWindow = 5, MinGap = TimeSpan.FromHours(1), MaxPerDay = 2 } };
+        c3.ObserveExternal(true, false, T0.AddMinutes(-6));
+        var r3 = c3.Evaluate(GoodFacts(), T0);
+        Assert(r3 == RebootBlockReason.Allow, "1 of 2 daily reboots used → allowed; got " + r3);
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicyDryRun()
+    {
+        var c = new AutoRebootController();
+        c.ObserveExternal(true, false, T0);
+        var f = GoodFacts();
+        f.DryRun = true;
+        var r1 = c.Evaluate(f, T0.AddMinutes(6));
+        Assert(r1 == RebootBlockReason.DryRun, "dry-run must never Allow; got " + r1);
+        Assert(c.LastBlock == RebootBlockReason.DryRun, "dry-run must be visible in status; got " + c.LastBlock);
+
+        f.DryRun = false;
+        var r2 = c.Evaluate(f, T0.AddMinutes(6));
+        Assert(r2 == RebootBlockReason.Allow, "same facts without dry-run → Allow; got " + r2);
+        return Task.CompletedTask;
+    }
+
+    private static async Task HttpProbeStrictVerification()
+    {
+        // مقصد سوم (Firefox): پاسخ درست باید 200 + متن «success» باشد
+        await using var srv = new HttpServer("success-text");
+        var ok1 = await Net.HttpProbeAsync("127.0.0.1", srv.Port, false, "/success.txt", 200, "success", CancellationToken.None);
+        Assert(ok1.ok, "correct 200+success body must pass; err=" + ok1.err);
+
+        // جعل فایروال: به‌جای 204 مورد انتظار، پاسخ 200 جعلی می‌آید → باید رد شود
+        var forged1 = await Net.HttpProbeAsync("127.0.0.1", srv.Port, false, "/generate_204", 204, "", CancellationToken.None);
+        Assert(!forged1.ok, "200 where 204 expected must be rejected as forged");
+
+        // جعل محتوا: 200 با بدنه‌ی اشتباه به‌جای «success» → باید رد شود
+        await using var forgedSrv = new HttpServer("forged");
+        var forged2 = await Net.HttpProbeAsync("127.0.0.1", forgedSrv.Port, false, "/success.txt", 200, "success", CancellationToken.None);
+        Assert(!forged2.ok, "wrong body must be rejected as forged");
+
+        // پاسخ درست 204 بدون بدنه → قبول؛ و 204 به‌جای 200+success → رد
+        await using var okSrv = new HttpServer("close");
+        var ok2 = await Net.HttpProbeAsync("127.0.0.1", okSrv.Port, false, "/generate_204", 204, "", CancellationToken.None);
+        Assert(ok2.ok, "true 204 must pass; err=" + ok2.err);
+        var forged3 = await Net.HttpProbeAsync("127.0.0.1", okSrv.Port, false, "/success.txt", 200, "success", CancellationToken.None);
+        Assert(!forged3.ok, "204 where 200+success expected must be rejected");
     }
 
     private sealed class MciSimServer : IAsyncDisposable

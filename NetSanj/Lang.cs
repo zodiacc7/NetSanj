@@ -55,6 +55,7 @@ public static class Lang
     public static string PacketLoss => T("افت بسته", "Packet loss");
     public static string CloudflareIntl => T("Cloudflare (بین‌الملل)", "Cloudflare (international)");
     public static string GoogleIntl => T("Google (بین‌الملل)", "Google (international)");
+    public static string FirefoxIntl => T("Firefox (بین‌الملل — غیرمعمول)", "Firefox (international — uncommon)");
     public static string NoAnswer => T("بدون پاسخ", "No answer");
 
     public static string SpeedTest => T("تست سرعت", "Speed test");
@@ -353,19 +354,39 @@ public static class Lang
     public static string ResetSettingsBody => T("همه تنظیمات به مقادیر پیش‌فرض برمی‌گردد. تاریخچه پاک نمی‌شود.", "All settings return to defaults. History is kept.");
     public static string ResetDone => T("تنظیمات به پیش‌فرض برگشت", "Settings were reset");
     public static string DataPathLbl => T("محل ذخیره تنظیمات و تاریخچه", "Settings and history are stored in");
-    public static string AppVersion => "1.6.3.pre";
+    public static string AppVersion => "1.7.0.pre.1";
+
+    // ───────────── پایش مودم (تنظیمات) ─────────────
+    public static string ModemMonitorSection => T("پایش مودم", "Modem monitoring");
+    public static string ModemMonitorEnableLbl => T("فعال‌سازی پایش مودم", "Enable modem monitoring");
+    public static string ModemTypeLbl => T("نوع مودم", "Modem type");
+    public static string ModemTypeHint => T(
+        "با فعال بودن پایش مودم و انتخاب نوع مودم، تب «مودم و خانه» نمایش داده می‌شود و سایر تنظیمات مودم زیرمجموعه‌ی همین بخش‌اند.",
+        "When modem monitoring is enabled and a modem type is selected, the “Modem & Home” tab is shown and the other modem settings live under this section.");
+    public static string ModemTypeNone => T("انتخاب نشده (بدون مودم)", "Not selected (no modem)");
+    public static string ModemTypeAuto => T("تشخیص خودکار", "Auto-detect");
+    public static string ModemTypeLt643 => "MCI LT643 (EG3013TW)";
+    public static string ModemTypeHa6400 => "MCI HA6400";
+    public static string ModemTypeHuawei => "Huawei";
+    public static string ModemTypeZte => "ZTE";
+    public static string ModemTypeGeneric => T("سایر (عمومی)", "Other (generic)");
 
     // ───────────── ریبوت خودکار مودم MCI ─────────────
     public static string AutoRebootSection => T("ریبوت خودکار مودم MCI", "MCI modem auto-reboot");
     public static string AutoRebootEnableLbl => T("فعال‌سازی ریبوت خودکار هنگام قطعی اینترنت خارجی", "Enable auto-reboot when external internet is down");
     public static string AutoRebootMinutesLbl => T("مدت قطعی پیوسته قبل از ریبوت (دقیقه)", "Outage duration before reboot (minutes)");
+    public static string AutoRebootMaxLbl => T("حداکثر ریبوت در ۶ ساعت", "Max reboots per 6 hours");
+    public static string AutoRebootGapLbl => T("حداقل فاصله بین دو ریبوت (ساعت)", "Minimum gap between reboots (hours)");
+    public static string AutoRebootDailyLbl => T("حداکثر ریبوت در ۲۴ ساعت (۰ = بدون سقف)", "Max reboots per 24 hours (0 = no cap)");
+    public static string AutoRebootDryRunLbl => T("حالت آزمایشی (Dry Run) — فقط گزارش تصمیم، بدون ارسال فرمان", "Dry-run mode — report decisions only, never send the command");
+    public static string AutoRebootDryRunActive => T("حالت آزمایشی فعال است — فرمانی ارسال نمی‌شود.", "Dry-run is active — no command will be sent.");
     public static string AutoRebootNote => T(
-        "فقط با قطع کامل تست‌های خارجی و پاسخ‌گویی Gateway. حداکثر ۲ بار در ۶ ساعت و با فاصله حداقل ۳ ساعت؛ فقط ریبوت نرم، بدون بازنشانی کارخانه.",
-        "Only on a full external outage while the gateway answers. At most 2 reboots per 6 hours, 3 hours apart; soft reboot only — never factory reset.");
+        "فقط با قطع کامل تست‌های خارجی و پاسخ‌گویی Gateway. سقف‌ها و فاصله‌ها قابل تنظیم‌اند؛ فقط ریبوت نرم، بدون بازنشانی کارخانه.",
+        "Only on a full external outage while the gateway answers. Limits and gaps are configurable; soft reboot only — never factory reset.");
     public static string AutoRebootStatusTitle => T("وضعیت ریبوت خودکار", "Auto-reboot status");
     public static string AutoRebootNever => T("هنوز فرمان ریبوتی ارسال نشده است.", "No reboot command has been sent yet.");
     public static string AutoRebootLastTry(DateTime t) => T($"آخرین تلاش: {t:yyyy-MM-dd HH:mm}", $"Last attempt: {t:yyyy-MM-dd HH:mm}");
-    public static string AutoRebootAttempts(int n) => T($"ریبوت در ۶ ساعت اخیر: {n} از ۲", $"Reboots in the last 6 h: {n} of 2");
+    public static string AutoRebootAttempts(int n) => T($"ریبوت‌های ثبت‌شده در ۶ ساعت اخیر: {n}", $"Recorded reboots in the last 6 h: {n}");
     public static string AutoRebootOutage(double minutes, int threshold) =>
         T($"مدت قطعی جاری: {minutes:0} دقیقه (آستانه: {threshold} دقیقه)", $"Current outage: {minutes:0} min (threshold: {threshold} min)");
     public static string AutoRebootNext(TimeSpan inTime) =>
@@ -389,8 +410,10 @@ public static class Lang
     {
         RebootBlockReason.PendingVerification => T("در انتظار نتیجه‌ی فرمان قبلی", "waiting for the previous command's result"),
         RebootBlockReason.DnsOnlyFailure => T("مشکل DNS — ریبوت انجام نمی‌شود", "DNS problem — no reboot"),
-        RebootBlockReason.RateLimited => T("سقف ۲ ریبوت در ۶ ساعت پر است", "2-reboot / 6-hour limit reached"),
-        RebootBlockReason.CooldownActive => T("فاصله‌ی ۳ ساعته بین ریبوت‌ها", "3-hour gap between reboots"),
+        RebootBlockReason.RateLimited => T("سقف ریبوت در ۶ ساعت پر است", "6-hour reboot limit reached"),
+        RebootBlockReason.CooldownActive => T("فاصله‌ی حداقل بین ریبوت‌ها رعایت نشده", "minimum gap between reboots not reached"),
+        RebootBlockReason.DailyLimitReached => T("سقف روزانه‌ی ریبوت پر است", "daily reboot limit reached"),
+        RebootBlockReason.DryRun => T("حالت آزمایشی — فرمان ارسال نمی‌شود", "dry-run — command not sent"),
         RebootBlockReason.BelowThreshold => T("قطعی هنوز به آستانه نرسیده", "outage below threshold"),
         RebootBlockReason.GatewayDown => T("Gateway در دسترس نیست", "gateway unreachable"),
         RebootBlockReason.ModemNotReady => T("مودم MCI آماده نیست", "MCI modem not ready"),

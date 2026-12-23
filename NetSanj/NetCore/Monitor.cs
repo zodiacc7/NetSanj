@@ -136,15 +136,19 @@ public sealed class NetMonitor
         snap.Metered = Net.IsMetered();
 
         // ── لایه‌ی محلی (مودم/وای‌فای) — قبل از تست‌های بیرونی، چون این‌ها اینترنت مصرف نمی‌کنند ──
-        var localTask = Settings.LocalEnabled ? CheckLocalAsync(ct) : null;
+        var localTask = Settings.ModemMonitoringActive ? CheckLocalAsync(ct) : null;
 
-        // ── بین‌الملل: چند نمونه از هر مقصد؛ Jitter بین نمونه‌های همان مقصد است، نه اختلاف دو سرور ──
-        var cfTask = SampleIntlHostAsync("cp.cloudflare.com", ct);
-        var ggTask = SampleIntlHostAsync("connectivitycheck.gstatic.com", ct);
-        await Task.WhenAll(cfTask, ggTask);
+        // ── بین‌الملل: سه مقصد، چند نمونه از هر کدام؛ Jitter بین نمونه‌های همان مقصد است ──
+        // پاسخ‌ها با کد وضعیت/محتوای مورد انتظار راستی‌آزمایی می‌شوند تا نتایج جعلی فایروال «وصل» حساب نشوند
+        // (مقصد سوم — Firefox — روی شبکه‌ای غیرمعمول‌تر از Cloudflare/Google است)
+        var cfTask = SampleIntlHostAsync("cp.cloudflare.com", "/generate_204", 204, "", ct);
+        var ggTask = SampleIntlHostAsync("connectivitycheck.gstatic.com", "/generate_204", 204, "", ct);
+        var altTask = SampleIntlHostAsync(AltProbeHost, "/success.txt", 200, "success", ct);
+        await Task.WhenAll(cfTask, ggTask, altTask);
         var cfSamples = cfTask.Result;
         var ggSamples = ggTask.Result;
-        var allSamples = cfSamples.Concat(ggSamples).ToArray();
+        var altSamples = altTask.Result;
+        var allSamples = cfSamples.Concat(ggSamples).Concat(altSamples).ToArray();
         var okTimes = allSamples.Where(x => x.HasValue).Select(x => x!.Value).ToList();
 
         snap.Intl = new IntlResult
@@ -153,10 +157,13 @@ public sealed class NetMonitor
             CfMs = (int)Math.Max(0, cfSamples.Where(x => x.HasValue).Select(x => x!.Value).DefaultIfEmpty(0).Average()),
             GoogleOk = ggSamples.Any(x => x.HasValue),
             GoogleMs = (int)Math.Max(0, ggSamples.Where(x => x.HasValue).Select(x => x!.Value).DefaultIfEmpty(0).Average()),
+            AltHost = AltProbeHost,
+            AltOk = altSamples.Any(x => x.HasValue),
+            AltMs = (int)Math.Max(0, altSamples.Where(x => x.HasValue).Select(x => x!.Value).DefaultIfEmpty(0).Average()),
             SampleCount = allSamples.Length,
             LostCount = allSamples.Count(x => !x.HasValue),
             PacketLossPct = CalculatePacketLossPct(allSamples.Length, okTimes.Count),
-            JitterMs = MeanAvailableJitter(CalculateJitter(cfSamples), CalculateJitter(ggSamples)),
+            JitterMs = MeanAvailableJitter(CalculateJitter(cfSamples), CalculateJitter(ggSamples), CalculateJitter(altSamples)),
             Ok = okTimes.Count > 0,
             AvgMs = okTimes.Count > 0 ? okTimes.Average() : -1
         };
@@ -259,21 +266,30 @@ public sealed class NetMonitor
         // ── تفکیک خرابی DNS از قطعی کامل اینترنت (گزارش ۵.۳) ──
         bool allLost = snap.Intl.SampleCount > 0 && snap.Intl.LostCount >= snap.Intl.SampleCount;
         bool? ipReachable = null;
-        if (allLost && Settings.AutoRebootEnabled && Settings.LocalEnabled)
+        if (allLost && Settings.AutoRebootEnabled && Settings.ModemMonitoringActive)
         {
             ipReachable = await Net.IpReachableAsync(ct);
             snap.Intl.DnsFailure = ipReachable == true;
         }
         _reboot.ObserveExternal(allLost, ipReachable, snap.Time);
 
+        // محدودیت‌های قابل تنظیم کاربر — پیش از هر تصمیم از تنظیمات خوانده می‌شوند
+        _reboot.Limits = new RebootLimits
+        {
+            MaxPerWindow = Math.Clamp(Settings.AutoRebootMaxPerWindow, 1, 5),
+            MinGap = TimeSpan.FromHours(Math.Clamp(Settings.AutoRebootMinGapHours, 1, 24)),
+            MaxPerDay = Math.Clamp(Settings.AutoRebootDailyMax, 0, 10)
+        };
+
         int threshold = Math.Clamp(Settings.AutoRebootOutageMinutes, 1, 60);
         var reason = _reboot.Evaluate(new RebootFacts
         {
             Enabled = Settings.AutoRebootEnabled,
-            LocalOn = Settings.LocalEnabled,
+            LocalOn = Settings.ModemMonitoringActive,
             GatewayAlive = snap.Local?.GatewayReachable == true,
             ModemReady = snap.Modem is { MciDetected: true, Readable: true },
             CredsPresent = !string.IsNullOrWhiteSpace(Settings.ModemLoginUser) && !string.IsNullOrEmpty(Settings.ModemLoginPass),
+            DryRun = Settings.AutoRebootDryRun,
             GatewayIp = snap.Local?.GatewayIp ?? "",
             ThresholdMinutes = threshold
         }, snap.Time);
@@ -287,6 +303,8 @@ public sealed class NetMonitor
                     Log?.Invoke("ریبوت خودکار: نتیجه‌ی فرمان قبلی هنوز معلوم نیست؛ فرمان تکراری ارسال نمی‌شود");
                 else if (reason == RebootBlockReason.DnsOnlyFailure)
                     Log?.Invoke("ریبوت خودکار انجام نشد: نمونه‌ها شکستند ولی IP در دسترس است — مشکل DNS است، نه قطعی اینترنت");
+                else if (reason == RebootBlockReason.DryRun)
+                    Log?.Invoke("ریبوت خودکار (حالت آزمایشی): شرایط ریبوت برقرار است ولی فرمانی ارسال نمی‌شود");
                 _lastLoggedRebootBlock = reason;
             }
             if (_reboot.Dirty) PersistRebootState();
@@ -323,13 +341,16 @@ public sealed class NetMonitor
         _reboot.ClearDirty();
     }
 
-    private static async Task<List<double?>> SampleIntlHostAsync(string host, CancellationToken ct)
+    /// <summary>مقصد سوم و غیرمعمول — شبکه‌ای متفاوت از Cloudflare/Google (مقاوم در برابر جعل پاسخ فایروال)</summary>
+    private const string AltProbeHost = "detectportal.firefox.com";
+
+    private static async Task<List<double?>> SampleIntlHostAsync(string host, string path, int expectCode, string expectBody, CancellationToken ct)
     {
         const int samples = 3;
         var results = new List<double?>(samples);
         for (int i = 0; i < samples; i++)
         {
-            var r = await Net.HttpPingAsync(host, 443, true, "/generate_204", ct);
+            var r = await Net.HttpProbeAsync(host, 443, true, path, expectCode, expectBody, ct);
             results.Add(r.ok ? r.ms : null);
             if (i + 1 < samples) await Task.Delay(150, ct);
         }

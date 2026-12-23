@@ -43,10 +43,21 @@ public enum RebootBlockReason
     ExternalUp,          // اینترنت خارجی قطع نیست
     BelowThreshold,      // قطعی هنوز به مدت تعیین‌شده نرسیده
     RateLimited,         // سقف ریبوت در بازه‌ی ۶ ساعته پر است
-    CooldownActive,      // فاصله‌ی حداقل ۳ ساعت بین دو ریبوت رعایت نشده
+    CooldownActive,      // فاصله‌ی حداقل بین دو ریبوت رعایت نشده
+    DailyLimitReached,   // سقف روزانه‌ی ریبوت پر است
+    DryRun,              // حالت آزمایشی: شرایط برقرار است ولی فرمان ارسال نمی‌شود
     ModemNotReady,       // مودم MCI شناسایی/خوانده نشده
     MissingCredentials,  // اطلاعات ورود مودم تنظیم نشده
     NoGatewayIp          // آدرس گیت‌وی معلوم نیست
+}
+
+/// <summary>محدودیت‌های قابل تنظیم ریبوت خودکار (پیش‌فرض‌ها همان مقادیر مستند گزارش‌اند)</summary>
+public sealed class RebootLimits
+{
+    public int MaxPerWindow { get; set; } = AutoRebootController.DefaultMaxPerWindow;
+    public TimeSpan Window { get; set; } = AutoRebootController.DefaultWindow;
+    public TimeSpan MinGap { get; set; } = AutoRebootController.DefaultMinGap;
+    public int MaxPerDay { get; set; } = 0;   // 0 = بدون سقف روزانه
 }
 
 /// <summary>وضعیت زنده‌ی ریبوت خودکار برای نمایش در رابط کاربری</summary>
@@ -73,6 +84,7 @@ public sealed class RebootFacts
     public bool GatewayAlive { get; set; }
     public bool ModemReady { get; set; }
     public bool CredsPresent { get; set; }
+    public bool DryRun { get; set; }           // حالت آزمایشی: فقط گزارش تصمیم، بدون ارسال فرمان
     public string GatewayIp { get; set; } = "";
     public int ThresholdMinutes { get; set; } = 5;
 }
@@ -82,14 +94,17 @@ public sealed class RebootFacts
 /// </summary>
 public sealed class AutoRebootController
 {
-    /// <summary>حداقل فاصله بین دو ریبوت</summary>
-    public static readonly TimeSpan MinGap = TimeSpan.FromHours(3);
-    /// <summary>بازه‌ی شمارش سقف ریبوت</summary>
-    public static readonly TimeSpan Window = TimeSpan.FromHours(6);
-    /// <summary>حداکثر ریبوت در بازه</summary>
-    public const int MaxPerWindow = 2;
+    /// <summary>حداقل فاصله پیش‌فرض بین دو ریبوت</summary>
+    public static readonly TimeSpan DefaultMinGap = TimeSpan.FromHours(3);
+    /// <summary>بازه‌ی پیش‌فرض شمارش سقف ریبوت</summary>
+    public static readonly TimeSpan DefaultWindow = TimeSpan.FromHours(6);
+    /// <summary>حداکثر پیش‌فرض ریبوت در بازه</summary>
+    public const int DefaultMaxPerWindow = 2;
     /// <summary>پنجره‌ی تأیید غیرمستقیم نتیجه‌ی ریبوت؛ در این مدت ارسال مجدد ممنوع است</summary>
     public static readonly TimeSpan PendingTimeout = TimeSpan.FromMinutes(15);
+
+    /// <summary>محدودیت‌های قابل تنظیم — از تنظیمات کاربر پر می‌شوند</summary>
+    public RebootLimits Limits { get; set; } = new();
 
     private readonly List<DateTime> _attempts = new();
     private DateTime? _pendingSince;
@@ -232,14 +247,19 @@ public sealed class AutoRebootController
             return RebootBlockReason.BelowThreshold;
 
         int windowCount = CountInWindow(now);
-        if (windowCount >= MaxPerWindow) return RebootBlockReason.RateLimited;
+        if (windowCount >= Math.Clamp(Limits.MaxPerWindow, 1, 10)) return RebootBlockReason.RateLimited;
 
-        if (LastCountedAttempt() is DateTime last && now - last < MinGap)
+        if (LastCountedAttempt() is DateTime last && now - last < Limits.MinGap)
             return RebootBlockReason.CooldownActive;
+
+        if (Limits.MaxPerDay > 0 && CountInDay(now) >= Limits.MaxPerDay)
+            return RebootBlockReason.DailyLimitReached;
 
         if (!f.ModemReady) { _outageSince = now; return RebootBlockReason.ModemNotReady; }
         if (!f.CredsPresent) { _outageSince = now; return RebootBlockReason.MissingCredentials; }
         if (string.IsNullOrWhiteSpace(f.GatewayIp)) return RebootBlockReason.NoGatewayIp;
+
+        if (f.DryRun) return RebootBlockReason.DryRun;   // همه شرایط آماده است؛ ولی در حالت آزمایشی فرمان نمی‌رود
 
         return RebootBlockReason.Allow;
     }
@@ -273,7 +293,9 @@ public sealed class AutoRebootController
 
     // ───────────── وضعیت برای رابط ─────────────
 
-    private int CountInWindow(DateTime now) => _attempts.Count(t => now - t <= Window && now - t >= TimeSpan.Zero);
+    private int CountInWindow(DateTime now) => _attempts.Count(t => now - t <= Limits.Window && now - t >= TimeSpan.Zero);
+
+    private int CountInDay(DateTime now) => _attempts.Count(t => now - t <= TimeSpan.FromHours(24) && now - t >= TimeSpan.Zero);
 
     private DateTime? LastCountedAttempt()
     {
@@ -287,7 +309,7 @@ public sealed class AutoRebootController
     {
         DateTime? oldest = null;
         foreach (var t in _attempts)
-            if (now - t <= Window && now - t >= TimeSpan.Zero && (oldest == null || t < oldest)) oldest = t;
+            if (now - t <= Limits.Window && now - t >= TimeSpan.Zero && (oldest == null || t < oldest)) oldest = t;
         return oldest;
     }
 
@@ -318,8 +340,8 @@ public sealed class AutoRebootController
         void Later(DateTime t) { if (next == null || t > next) next = t; }
 
         if (pending && _pendingSince != null) Later(_pendingSince.Value + PendingTimeout);
-        if (LastCountedAttempt() is DateTime last) Later(last + MinGap);
-        if (CountInWindow(now) >= MaxPerWindow && OldestInWindow(now) is DateTime oldest) Later(oldest + Window);
+        if (LastCountedAttempt() is DateTime last) Later(last + Limits.MinGap);
+        if (CountInWindow(now) >= Math.Clamp(Limits.MaxPerWindow, 1, 10) && OldestInWindow(now) is DateTime oldest) Later(oldest + Limits.Window);
         return next;
     }
 
