@@ -25,6 +25,13 @@ except ImportError:
     print("jsonschema نصب نیست — pip install jsonschema")
     sys.exit(2)
 
+# کنسول ویندوز ممکن است cp1252 باشد و چاپ فارسی UnicodeEncodeError بدهد
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCHEMA_PATH = os.path.join(ROOT, "docs", "modem-profile", "netsanj.modem-profile.schema.json")
 PROFILES_DIR = os.path.join(ROOT, "profiles", "modems")
