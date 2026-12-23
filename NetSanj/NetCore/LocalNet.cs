@@ -170,15 +170,12 @@ public static partial class LocalNet
         string target = customUrl ?? $"http://{host}:{port}/";
         try
         {
-            using var handler = new SocketsHttpHandler
-            {
-                UseProxy = false,               // مهم: صفحه‌ی مودم نباید از پروکسی/فیلترشکن رد شود
-                ConnectTimeout = TimeSpan.FromMilliseconds(timeoutMs),
-                AllowAutoRedirect = false,     // ریدایرکت به لاگین هم نشانه‌ی زنده بودن است
-                AutomaticDecompression = System.Net.DecompressionMethods.None,
-            };
+            // لایه‌ی یکپارچه‌ی HTTP مودم (گزارش جدید — ایراد ۲): بدون پروکسی، بدون Redirect خودکار
+            // (ریدایرکت به لاگین هم نشانه‌ی زنده بودن است و دنبال نمی‌شود — هدرها/کوکی به مبدأ دیگر نمی‌روند)،
+            // و TLS خودامضای مودم‌های خصوصی فقط در همین لایه پذیرفته می‌شود.
+            using var handler = ModemHttpTransport.NewHandler(null, timeoutMs);
             using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(timeoutMs) };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd("NetSanj/1.6");
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("NetSanj/2.0");
             if (!string.IsNullOrEmpty(user))
                 http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
                     "Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(user + ":" + pass)));

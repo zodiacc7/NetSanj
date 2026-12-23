@@ -98,10 +98,16 @@ internal static class Program
         await Test("Reboot: پاسخ HTTP ناموفق → Rejected", RebootSendError);
         await Test("Reboot: صفحه‌ی ورود به‌جای پاسخ → نشست منقضی، Rejected", RebootSendLoginPage);
         await Test("Reboot: هرگز RestoreDefault فرستاده نمی‌شود", RebootNeverFactoryReset);
-        await Test("Reboot: HA6400 بدون X-Stok — ریبوت با سازوکار مستند خودش ارسال می‌شود (۳.۱)", RebootHa6400WithoutStokOk);
-        await Test("Reboot: سازوکار X-Stok نامشخص → فرمان ارسال نمی‌شود (۳.۱)", RebootStokMechanismUnknownNotSent);
+        await Test("Reboot: HA6400 شناسایی‌شده بدون X-Stok — ریبوت با سازوکار مستند خودش (ایراد ۱)", RebootHa6400WithoutStokOk);
+        await Test("Reboot: ورود موفق بدون X-Stok با مدل ناشناخته → HA6400 تفسیر نمی‌شود؛ ارسال نمی‌شود (ایراد ۱)", RebootUnknownModelNotSent);
+        await Test("Reboot: LT640 با X-Stok → ارسال با X-Stok (ایراد ۱)", RebootLt643WithStokOk);
+        await Test("Reboot: LT643 بدون X-Stok (خطای دریافت توکن) → ارسال نمی‌شود (ایراد ۱)", RebootStokMechanismUnknownNotSent);
+        await Test("Reboot: خرابی systeminfo → مدل شناسایی نشد → ارسال نمی‌شود (ایراد ۱)", RebootModelDetectFailedNotSent);
         await Test("Reboot: قطع ارتباط «پیش از ارسال» → NotSent نه نامشخص (۳.۳)", RebootPreSendDropNotSent);
         await Test("Reboot: میزبان عمومی/نامعتبر → ارسال نمی‌شود (§5.8)", RebootPublicHostBlocked);
+        await Test("Reboot: Redirect غیرهم‌مبدأ → موفق حساب نمی‌شود و دنبال هم نمی‌شود (ایراد ۲)", RebootCrossOriginRedirectNotSucceeded);
+        await Test("Reboot: Redirect هم‌مبدأ دنبال می‌شود (ایراد ۲)", RebootSameOriginRedirectFollowed);
+        await Test("Classify: طبقه‌بندی مدل و خطای ارسال — واحدهای خالص (ایراد ۱ و ۳)", ModelAndSendFailureClassification);
         await Test("Reboot: ورود ناموفق → NotSent و شمرده نمی‌شود", RebootLoginFailureNotSent);
         await Test("Policy: نتیجه‌ی نامشخص ارسال مجدد را مسدود می‌کند (بحرانی)", PolicyIndeterminateBlocksResend);
         await Test("Policy: چرخه‌ی Gateway به‌تنهایی تأیید قطعی نیست (§4)", PolicyGatewayCycleAloneNotEnough);
@@ -1308,11 +1314,11 @@ internal static class Program
     /// </summary>
     // ───────────── ریبوت خودکار: فرمان به مودم شبیه‌سازی‌شده ─────────────
 
-    private enum SimRebootMode { Ok, Error500, Login, Drop }
+    private enum SimRebootMode { Ok, Error500, Login, Drop, RedirectSame, RedirectCross }
 
     private static async Task RebootSendOk()
     {
-        await using var sim = new MciSimServer { HasSessionStok = true };
+        await using var sim = new MciSimServer { HasSessionStok = true, ModelName = "EG3013TW" };
         LocalNet.ResetMci();
         try
         {
@@ -1328,7 +1334,7 @@ internal static class Program
 
     private static async Task RebootSendDrop()
     {
-        await using var sim = new MciSimServer { HasSessionStok = true, RebootMode = SimRebootMode.Drop };
+        await using var sim = new MciSimServer { HasSessionStok = true, ModelName = "EG3013TW", RebootMode = SimRebootMode.Drop };
         LocalNet.ResetMci();
         try
         {
@@ -1342,7 +1348,7 @@ internal static class Program
 
     private static async Task RebootSendError()
     {
-        await using var sim = new MciSimServer { HasSessionStok = true, RebootMode = SimRebootMode.Error500 };
+        await using var sim = new MciSimServer { HasSessionStok = true, ModelName = "EG3013TW", RebootMode = SimRebootMode.Error500 };
         LocalNet.ResetMci();
         try
         {
@@ -1355,7 +1361,7 @@ internal static class Program
 
     private static async Task RebootSendLoginPage()
     {
-        await using var sim = new MciSimServer { HasSessionStok = true, RebootMode = SimRebootMode.Login };
+        await using var sim = new MciSimServer { HasSessionStok = true, ModelName = "EG3013TW", RebootMode = SimRebootMode.Login };
         LocalNet.ResetMci();
         try
         {
@@ -1368,7 +1374,7 @@ internal static class Program
 
     private static async Task RebootNeverFactoryReset()
     {
-        await using var sim = new MciSimServer { HasSessionStok = true };
+        await using var sim = new MciSimServer { HasSessionStok = true, ModelName = "EG3013TW" };
         LocalNet.ResetMci();
         try
         {
@@ -1386,7 +1392,7 @@ internal static class Program
 
     private static async Task RebootLoginFailureNotSent()
     {
-        await using var sim = new MciSimServer { HasSessionStok = true, WrongPassword = true };
+        await using var sim = new MciSimServer { HasSessionStok = true, ModelName = "EG3013TW", WrongPassword = true };
         LocalNet.ResetMci();
         try
         {
@@ -1400,17 +1406,19 @@ internal static class Program
 
     private static async Task RebootHa6400WithoutStokOk()
     {
-        // گزارش ۳.۱: HA6400 مسیر X-Stok ندارد — باید با سازوکار مستند خودش (بدون X-Stok) ریبوت شود
-        await using var sim = new MciSimServer { HasSessionStok = false };
+        // ایراد ۱: HA6400 «شناسایی‌شده» از systeminfo (product_model=HA6400) — ریبوت بدون X-Stok ارسال می‌شود
+        await using var sim = new MciSimServer { HasSessionStok = false, ModelName = "HA6400" };
         LocalNet.ResetMci();
         try
         {
             var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
             Assert(outcome == RebootOutcome.Succeeded,
-                "HA6400-style modem (no X-Stok endpoint) must accept reboot without X-Stok; got " + outcome + " (" + note + ")");
+                "HA6400 identified via systeminfo must accept reboot without X-Stok; got " + outcome + " (" + note + ")");
+            Assert(note.Contains("HA6400"), "note must name the identified model: " + note);
             Assert(sim.RebootCommands == 1, "exactly one reboot command expected; got " + sim.RebootCommands);
             lock (sim.Log)
             {
+                Assert(sim.Log.Any(l => l.Contains("systeminfo.cgi")), "model must be read from systeminfo.cgi");
                 Assert(sim.Log.Any(l => l.Contains("systemreboot.cgi") && l.Contains("Command=Reset")),
                     "reboot body must be Command=Reset");
                 Assert(sim.Log.Any(l => l.Contains("xstok=False")), "reboot for HA6400 family must NOT carry X-Stok");
@@ -1420,18 +1428,69 @@ internal static class Program
         finally { LocalNet.ResetMci(); }
     }
 
-    private static async Task RebootStokMechanismUnknownNotSent()
+    private static async Task RebootUnknownModelNotSent()
     {
-        // گزارش ۳.۱: خطای ارتباطی هنگام دریافت X-Stok → سازوکار نامشخص → هیچ فرمان خطرناکی ارسال نمی‌شود
-        await using var sim = new MciSimServer { HasSessionStok = true, FailSessinStok = true };
+        // ایراد ۱ گزارش جدید — سناریوی اصلی گزارش: ورود موفق بدون X-Stok نباید HA6400 تفسیر شود؛
+        // مدل ناشناخته ⇒ هیچ فرمان خطرناکی ارسال نمی‌شود
+        await using var sim = new MciSimServer { HasSessionStok = false, ModelName = "XYZ999" };
         LocalNet.ResetMci();
         try
         {
             var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
             Assert(outcome == RebootOutcome.NotSent,
-                "unknown Stok mechanism must never send; got " + outcome + " (" + note + ")");
-            Assert(note.Contains("سازوکار"), "note must explain the unknown mechanism: " + note);
+                "unknown model must NEVER get a reboot command; got " + outcome + " (" + note + ")");
+            Assert(note.Contains("شناخته‌شده نیست"), "note must say the model is unknown: " + note);
+            Assert(sim.RebootCommands == 0, "no reboot command must reach an unknown model; got " + sim.RebootCommands);
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task RebootLt643WithStokOk()
+    {
+        // ایراد ۱: LT643 (مدل EG3013TW) شناسایی شد و X-Stok دارد → ریبوت با X-Stok ارسال می‌شود
+        await using var sim = new MciSimServer { HasSessionStok = true, ModelName = "EG3013TW" };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.Succeeded,
+                "LT643 with X-Stok must succeed; got " + outcome + " (" + note + ")");
+            Assert(note.Contains("EG3013TW"), "note must name the identified model: " + note);
+            lock (sim.Log)
+                Assert(sim.Log.Any(l => l.Contains("xstok=True")), "LT643 reboot must carry X-Stok");
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task RebootStokMechanismUnknownNotSent()
+    {
+        // ایراد ۱: مدل LT640 (EG3013TW) شناسایی شد اما X-Stok دریافت نشد (خطای ارتباطی) →
+        // طبق سازوکار مستند LT643، بدون X-Stok هیچ فرمانی ارسال نمی‌شود
+        await using var sim = new MciSimServer { HasSessionStok = true, FailSessinStok = true, ModelName = "EG3013TW" };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.NotSent,
+                "LT643 without X-Stok must never send; got " + outcome + " (" + note + ")");
+            Assert(note.Contains("X-Stok"), "note must explain the missing X-Stok: " + note);
             Assert(sim.RebootCommands == 0, "no reboot command must reach the modem; got " + sim.RebootCommands);
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task RebootModelDetectFailedNotSent()
+    {
+        // ایراد ۱: systeminfo.cgi صفحه‌ی ورود داد → مدل شناسایی نشد → هیچ فرمانی ارسال نمی‌شود
+        await using var sim = new MciSimServer { HasSessionStok = true, FailSysInfo = true };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.NotSent,
+                "failed model detection must never send; got " + outcome + " (" + note + ")");
+            Assert(note.Contains("شناسایی نشد"), "note must say detection failed: " + note);
+            Assert(sim.RebootCommands == 0, "no reboot command may be sent when the model is unknown");
         }
         finally { LocalNet.ResetMci(); }
     }
@@ -1439,7 +1498,7 @@ internal static class Program
     private static async Task RebootPreSendDropNotSent()
     {
         // گزارش ۳.۳: اگر اتصال TCP «پیش از ارسال فرمان» برقرار نشود، نتیجه NotSent است نه Indeterminate
-        await using var sim = new MciSimServer { HasSessionStok = true, StopListenerAfterStok = true };
+        await using var sim = new MciSimServer { HasSessionStok = true, ModelName = "EG3013TW", StopListenerAfterSysInfo = true };
         LocalNet.ResetMci();
         try
         {
@@ -1461,6 +1520,56 @@ internal static class Program
         Assert(o2 == RebootOutcome.NotSent, "public IP must be NotSent: " + o2);
         var (o3, n3) = await LocalNet.RebootMciAsync("evil\r\nhost", 80, "admin", "pass", 2000, false);
         Assert(o3 == RebootOutcome.NotSent, "CR/LF host must be NotSent: " + o3);
+    }
+
+    private static async Task RebootCrossOriginRedirectNotSucceeded()
+    {
+        // ایراد ۲: Redirect به مبدأ دیگر هرگز دنبال نمی‌شود (حفاظت X-Stok/کوکی) و «موفق» هم حساب نمی‌شود
+        await using var sim = new MciSimServer { HasSessionStok = true, ModelName = "EG3013TW", RebootMode = SimRebootMode.RedirectCross };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.Rejected,
+                "cross-origin redirect must be Rejected, not Succeeded; got " + outcome + " (" + note + ")");
+            Assert(note.Contains("Redirect"), "note must mention the redirect: " + note);
+            Assert(sim.RebootCommands == 1, "the command itself was received once — but never followed elsewhere");
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task RebootSameOriginRedirectFollowed()
+    {
+        // ایراد ۲: Redirect هم‌مبدأ مثل مرورگر دنبال می‌شود و به پاسخ نهایی می‌رسد
+        await using var sim = new MciSimServer { HasSessionStok = true, ModelName = "EG3013TW", RebootMode = SimRebootMode.RedirectSame };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.Succeeded,
+                "same-origin redirect must be followed to the final 200; got " + outcome + " (" + note + ")");
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static Task ModelAndSendFailureClassification()
+    {
+        // ایراد ۱: طبقه‌بندی مدل — فقط مدل‌های مستند؛ ناشناخته = هیچ فرمانی
+        Assert(LocalNet.ClassifyMciModel("EG3013TW") == LocalNet.MciModelFamily.Lt643, "EG3013TW → LT643 family");
+        Assert(LocalNet.ClassifyMciModel("ha6400") == LocalNet.MciModelFamily.Ha6400, "HA6400 (case-insensitive) → HA6400 family");
+        Assert(LocalNet.ClassifyMciModel("XYZ999") == LocalNet.MciModelFamily.Unknown, "unknown model → Unknown");
+        Assert(LocalNet.ClassifyMciModel("") == LocalNet.MciModelFamily.Unknown, "empty model → Unknown");
+        Assert(LocalNet.ClassifyMciModel(null) == LocalNet.MciModelFamily.Unknown, "null model → Unknown");
+
+        // ایراد ۳: طبقه‌بندی خطای ارسال — اتصال/نام/TLS = ارسال‌نشده؛ بقیه = نامشخص
+        Assert(LocalNet.ClassifySendFailure("ConnectionError") == RebootOutcome.NotSent, "connection error → NotSent");
+        Assert(LocalNet.ClassifySendFailure("NameResolutionError") == RebootOutcome.NotSent, "DNS error → NotSent");
+        Assert(LocalNet.ClassifySendFailure("SecureConnectionError") == RebootOutcome.NotSent, "TLS handshake error → NotSent");
+        Assert(LocalNet.ClassifySendFailure("ResponseEnded") == RebootOutcome.Indeterminate, "response cut after send → Indeterminate");
+        Assert(LocalNet.ClassifySendFailure("تایم‌اوت") == RebootOutcome.Indeterminate, "timeout → Indeterminate");
+        Assert(LocalNet.ClassifySendFailure("HttpRequestException") == RebootOutcome.Indeterminate, "unknown error → safe side: Indeterminate");
+        Assert(LocalNet.ClassifySendFailure("") == RebootOutcome.Indeterminate, "empty error → Indeterminate");
+        return Task.CompletedTask;
     }
 
     // ───────────── ریبوت خودکار: منطق تصمیم و تأیید (AutoRebootController) ─────────────
@@ -1937,8 +2046,10 @@ internal static class Program
 
         // ── ریبوت (LT643: systemreboot.cgi?Command=Reset) — حالات واقعی پاسخ مودم ──
         public bool HasSessionStok;     // LT643: maintenance.cgi?Command=getSessinStok → توکن X-Stok
-        public bool FailSessinStok;     // خطای ارتباطی روی getSessinStok → سازوکار نامشخص (گزارش ۳.۱)
-        public bool StopListenerAfterStok;  // بعد از پاسخ getSessinStok شنونده بسته می‌شود (گزارش ۳.۳ — قطع پیش از ارسال)
+        public bool FailSessinStok;     // خطای ارتباطی روی getSessinStok (برای LT643 یعنی ریبوت ارسال نمی‌شود)
+        public bool FailSysInfo;        // systeminfo.cgi صفحه‌ی ورود می‌دهد → مدل شناسایی نمی‌شود
+        public string ModelName = "HA6400";   // مدل گزارش‌شده در systeminfo.cgi (product_model واقعی)
+        public bool StopListenerAfterSysInfo; // بعد از پاسخ systeminfo شنونده بسته می‌شود (گزارش ۳.۳ — قطع پیش از ارسال)
         public SimRebootMode RebootMode = SimRebootMode.Ok;
         public int RebootCommands;      // تعداد فرمان‌های systemreboot دریافت‌شده
         private int _stateTwoSeen;
@@ -2036,15 +2147,7 @@ internal static class Program
                 if (FailSessinStok) return null;   // اتصال بدون پاسخ بسته می‌شود — خطای ارتباطی
                 // LT643: maintenance.cgi?Command=getSessinStok → توکن X-Stok برای POSTها؛ HA6400 این endpoint را ندارد
                 if (HasSessionStok && path.Contains("Command=getSessinStok", StringComparison.Ordinal))
-                {
-                    var resp = Xml("<xml><sess_stok>SESS789</sess_stok></xml>");
-                    if (StopListenerAfterStok && !_listenerStopped)
-                    {
-                        _listenerStopped = true;
-                        try { _listener.Stop(); } catch { }   // از این لحظه اتصال تازه‌ای پذیرفته نمی‌شود
-                    }
-                    return resp;
-                }
+                    return Xml("<xml><sess_stok>SESS789</sess_stok></xml>");
                 return LoginPage();
             }   // HA6400 این endpoint را ندارد — درایور باید بی‌خیالش شود
 
@@ -2059,14 +2162,31 @@ internal static class Program
                     SimRebootMode.Ok => Xml("<xml><reboot><state>1</state></reboot></xml>"),
                     SimRebootMode.Error500 => Resp("<xml><error>busy</error></xml>", code: "500 Internal Server Error"),
                     SimRebootMode.Login => LoginPage(),
+                    // Redirect هم‌مبدأ: به همان میزبان برمی‌گردد و در نهایت موفق می‌شود
+                    SimRebootMode.RedirectSame => Resp("", code: "302 Found", extra: "Location: /reboot-done.cgi"),
+                    // Redirect غیرهم‌مبدأ: هرگز نباید دنبال شود و نباید «موفق» حساب شود
+                    SimRebootMode.RedirectCross => Resp("", code: "302 Found", extra: "Location: http://evil.example/steal"),
                     _ => null
                 };
             }   // catch-all: بدون نشست، همه‌چیز = صفحهٔ ورود
 
+            if (method == "GET" && path.Contains("reboot-done.cgi", StringComparison.Ordinal))
+                return Xml("<xml><reboot><state>1</state></reboot></xml>");
             if (method == "GET")
             {
                 if (path.Contains("wirelessstatus.cgi", StringComparison.Ordinal)) return Xml(WirelessXml);
-                if (path.Contains("systeminfo.cgi", StringComparison.Ordinal)) return Xml(SysInfoXml);
+                if (path.Contains("systeminfo.cgi", StringComparison.Ordinal))
+                {
+                    if (FailSysInfo) return LoginPage();
+                    var resp = Xml(SysInfoXml.Replace("<product_model>HA6400</product_model>",
+                        "<product_model>" + ModelName + "</product_model>"));
+                    if (StopListenerAfterSysInfo && !_listenerStopped)
+                    {
+                        _listenerStopped = true;
+                        try { _listener.Stop(); } catch { }   // از این لحظه اتصال تازه‌ای پذیرفته نمی‌شود
+                    }
+                    return resp;
+                }
                 if (path.Contains("throughput.cgi", StringComparison.Ordinal)) return Xml(ThroughputXml);
                 if (path.Contains("pdn_info.cgi", StringComparison.Ordinal)) return Xml(PdnXml);
                 if (path.Contains("dhcpcliinfo.cgi", StringComparison.Ordinal)) return Xml(DhcpXml);

@@ -48,6 +48,9 @@ public static partial class LocalNet
     /// </summary>
     public enum MciStokMode { Unknown, Required, None }
 
+    /// <summary>خانواده‌ی مدل شناسایی‌شده‌ی مودم — پایه‌ی تصمیم ارسال فرمان خطرناک (گزارش جدید — ایراد ۱)</summary>
+    public enum MciModelFamily { Unknown, Lt643, Ha6400 }
+
     private sealed class MciContext : IDisposable
     {
         public string Key = "";
@@ -56,6 +59,8 @@ public static partial class LocalNet
         public CookieContainer Jar = null!;
         public string Stok = "";
         public MciStokMode StokMode = MciStokMode.Unknown;
+        public string Model = "";                              // از systeminfo.cgi?Command=GetSetting (API موجود)
+        public MciModelFamily Family = MciModelFamily.Unknown; // فقط از روی مدل واقعی — نه از نبودِ X-Stok
         public DateTime Born = DateTime.Now;
         public bool LoggedIn;
 
@@ -65,6 +70,8 @@ public static partial class LocalNet
             Stok = "";
             LoggedIn = false;
             Key = "";
+            Model = "";
+            Family = MciModelFamily.Unknown;
             Http.Dispose();
         }
     }
@@ -95,23 +102,9 @@ public static partial class LocalNet
 
     private static HttpClient NewClient(CookieContainer jar, int timeoutMs)
     {
-        var handler = new SocketsHttpHandler
-        {
-            UseProxy = false,                      // هرگز از فیلترشکن رد نشود
-            AllowAutoRedirect = true,
-            CookieContainer = jar,
-            ConnectTimeout = TimeSpan.FromMilliseconds(Math.Max(400, timeoutMs)),
-            AutomaticDecompression = DecompressionMethods.None,
-            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-        };
-        // گواهی مودم self-signed است — فقط برای همین اتصال محلی می‌پذیریم
-        handler.SslOptions.RemoteCertificateValidationCallback = (_, _, _, _) => true;
-
-        var http = new HttpClient(handler, disposeHandler: true)
-        {
-            Timeout = TimeSpan.FromMilliseconds(Math.Max(800, timeoutMs))
-        };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("NetSanj/1.6");
+        // لایه‌ی یکپارچه‌ی HTTP مودم (گزارش جدید — ایراد ۲): بدون پروکسی، بدون Redirect خودکار،
+        // TLS خودامضا فقط برای مقصد خصوصی، کوکی فقط در ظرف همین نشست
+        var http = ModemHttpTransport.NewClient(jar, timeoutMs, "NetSanj/2.0");
         http.DefaultRequestHeaders.Accept.ParseAdd("text/xml, text/html, */*");
         return http;
     }
@@ -122,27 +115,102 @@ public static partial class LocalNet
     {
         try
         {
-            using var req = new HttpRequestMessage(method, url);
-            if (form != null)
-                req.Content = new StringContent(form, Encoding.UTF8, "application/x-www-form-urlencoded");
-            if (!string.IsNullOrEmpty(stok))
-                req.Headers.TryAddWithoutValidation("X-Stok", stok);
-            // فریم‌ور HA6400 درخواست‌های بدون Referer را با صفحهٔ ورود جواب می‌دهد (رفتار catch-all)؛
-            // پس مثل مرورگرِ خود مودم، Referer و نشان XHR هم می‌فرستیم.
-            if (!string.IsNullOrEmpty(referer))
-                req.Headers.TryAddWithoutValidation("Referer", referer);
-            if (xhr)
-                req.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
+            var uri = new Uri(url);
+            var m = method;
+            string? f = form;
+            // Redirect خودکار خاموش است (لایه‌ی یکپارچه — ایراد ۲)؛ فقط Redirect «هم‌مبدأ» و حداکثر
+            // ۳ بار دنبال می‌شود تا X-Stok و کوکی نشست هرگز به مبدأ دیگر نروند.
+            for (int hop = 0; ; hop++)
+            {
+                using var req = new HttpRequestMessage(m, uri);
+                if (f != null)
+                    req.Content = new StringContent(f, Encoding.UTF8, "application/x-www-form-urlencoded");
+                if (!string.IsNullOrEmpty(stok))
+                    req.Headers.TryAddWithoutValidation("X-Stok", stok);
+                // فریم‌ور HA6400 درخواست‌های بدون Referer را با صفحهٔ ورود جواب می‌دهد (رفتار catch-all)؛
+                // پس مثل مرورگرِ خود مودم، Referer و نشان XHR هم می‌فرستیم.
+                if (!string.IsNullOrEmpty(referer))
+                    req.Headers.TryAddWithoutValidation("Referer", referer);
+                if (xhr)
+                    req.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
 
-            using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct);
-            string body = await resp.Content.ReadAsStringAsync(ct);
-            string redirect = resp.Headers.Location?.ToString()
-                              ?? (resp.Headers.TryGetValues("Location", out var ls) ? ls.FirstOrDefault() ?? "" : "");
-            return (true, body, (int)resp.StatusCode, "", redirect);
+                using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct);
+                int code = (int)resp.StatusCode;
+                string redirect = resp.Headers.Location?.ToString()
+                                  ?? (resp.Headers.TryGetValues("Location", out var ls) ? ls.FirstOrDefault() ?? "" : "");
+                if (code is 301 or 302 or 303 or 307 or 308 && redirect.Length > 0 && hop < ModemHttpTransport.MaxRedirects)
+                {
+                    Uri? next = null;
+                    try { next = new Uri(uri, redirect); } catch { }
+                    if (next != null && ModemHttpTransport.IsSameOrigin(uri, next))
+                    {
+                        // هم‌مبدأ: مثل مرورگر دنبال می‌کنیم (301/302/303 با POST → GET؛ 307/308 حفظ متد و بدنه)
+                        if (code is 301 or 302 or 303 && m == HttpMethod.Post) { m = HttpMethod.Get; f = null; }
+                        uri = next;
+                        continue;
+                    }
+                    // مقصد غیرهم‌مبدأ: هرگز دنبال نمی‌کنیم — پاسخ 3xx به فراخوان برمی‌گردد تا خودش تصمیم بگیرد
+                }
+                string body = await resp.Content.ReadAsStringAsync(ct);
+                return (true, body, code, "", redirect);
+            }
         }
         catch (OperationCanceledException) { return (false, "", 0, "تایم‌اوت", ""); }
-        catch (HttpRequestException ex) { return (false, "", 0, ex.GetType().Name, ""); }
+        // نوع دقیق خطا (HttpRequestError) برای تفکیک NotSent از Indeterminate در ریبوت (گزارش جدید — ایراد ۳)
+        catch (HttpRequestException ex) { return (false, "", 0, ex.HttpRequestError.ToString(), ""); }
         catch (Exception ex) { return (false, "", 0, ex.GetType().Name, ""); }
+    }
+
+    /// <summary>
+    /// خواندن مدل واقعی مودم از API موجود (systeminfo.cgi?Command=GetSetting → product_model/ModelName)؛
+    /// نتیجه در نشست کش می‌شود. ناموفق بودن یعنی Family می‌ماند Unknown → فرمان خطرناک ارسال نمی‌شود.
+    /// </summary>
+    private static async Task DetectModelAsync(MciContext ctx, CancellationToken ct)
+    {
+        if (ctx.Family != MciModelFamily.Unknown) return;   // قبلاً در همین نشست شناسایی شده
+        var res = await SendAsync(ctx.Http, HttpMethod.Get,
+            ctx.Base + "/cgi-bin/systeminfo.cgi?Command=GetSetting", null, "", ct,
+            referer: ctx.Base + "/overview.html");
+        if (res.ok && res.body.Length > 0 && !LooksLikeHtmlLogin(res.body) && !LooksLikeMciFamilyLogin(res.body))
+        {
+            var st = new ModemStats();
+            ParseMciSysInfo(res.body, st);
+            if (!string.IsNullOrWhiteSpace(st.Model))
+            {
+                ctx.Model = st.Model.Trim();
+                ctx.Family = ClassifyMciModel(ctx.Model);
+            }
+        }
+    }
+
+    /// <summary>
+    /// طبقه‌بندی مدل — فقط مدل‌های «مستند همین مخزن»: EG3013… = خانواده‌ی LT640 (X-Stok لازم)،
+    /// HA6400 = خانواده‌ی HA6400 (بدون X-Stok)؛ هر مدل دیگری Unknown است و فرمان خطرناک نمی‌گیرد.
+    /// </summary>
+    internal static MciModelFamily ClassifyMciModel(string? model)
+    {
+        if (string.IsNullOrWhiteSpace(model)) return MciModelFamily.Unknown;
+        if (model.Contains("EG3013", StringComparison.OrdinalIgnoreCase)) return MciModelFamily.Lt643;
+        if (model.Contains("HA6400", StringComparison.OrdinalIgnoreCase)) return MciModelFamily.Ha6400;
+        return MciModelFamily.Unknown;
+    }
+
+    /// <summary>
+    /// طبقه‌بندی خطای SendAsync برای تفکیک دقیق NotSent از Indeterminate (گزارش جدید — ایراد ۳):
+    /// خطاهای اتصال/نام/TLS یعنی درخواست هرگز به مودم نرسیده؛ بقیه (قطع حین پاسخ، تایم‌اوت،
+    /// پاسخ ناقص) یعنی ممکن است فرمان رفته باشد → نامشخص.
+    /// </summary>
+    internal static RebootOutcome ClassifySendFailure(string? err)
+    {
+        string e = err ?? "";
+        return e switch
+        {
+            // HttpRequestErrorها که پیش از ارسال درخواست رخ می‌دهند
+            "ConnectionError" or "NameResolutionError" or "SecureConnectionError" or "ProxyError"
+                => RebootOutcome.NotSent,
+            // تایم‌اوت، ResponseEnded، خطای پروتکل/پاسخ ناقص و هر چیز ناشناخته → سمت امن: نامشخص
+            _ => RebootOutcome.Indeterminate
+        };
     }
 
     /// <summary>سنجش اتصال TCP به مقصدِ base پیش از ارسال فرمان خطرناک (گزارش ۳.۳ — تفکیک پیش از ارسال)</summary>
@@ -983,15 +1051,15 @@ public static partial class LocalNet
             referer: baseUrl + "/overview.html");
         string sessStok = MciValue(sess.body, "sess_stok");
 
-        // تفکیک مستند: توکن آمد = خانواده‌ی LT643؛ پاسخ HTTP بدون توکن = خانواده‌ی HA6400 (خودِ مودم هم X-Stok ندارد)؛
-        // خطای ارتباطی = سازوکار نامشخص → فرمان خطرناک نباید ارسال شود (RebootMciAsync این را چک می‌کند).
+        // وضعیت X-Stok فقط «تشخیصی» است (گزارش جدید — ایراد ۱): نبودِ توکن به‌تنهایی HA6400 بودن را ثابت
+        // نمی‌کند؛ تصمیم ریبوت فقط از روی مدل واقعی systeminfo.cgi گرفته می‌شود (DetectModelAsync).
         MciStokMode stokMode = sessStok.Length > 0 ? MciStokMode.Required
             : sess.ok ? MciStokMode.None
             : MciStokMode.Unknown;
 
         diag?.Add(true, "setLOGINvalue", "لاگین پذیرفته شد" + (sessStok.Length > 0
-            ? " · توکن نشست هم آمد (خانواده‌ی LT643)"
-            : stokMode == MciStokMode.None ? " · این فریم‌ور X-Stok ندارد (خانواده‌ی HA6400)" : " · وضعیت X-Stok نامشخص"));
+            ? " · توکن نشست هم آمد (سازوکار X-Stok)"
+            : stokMode == MciStokMode.None ? " · این فریم‌ور X-Stok برنگرداند (مدل در زمان ریبوت از systeminfo.cgi شناسایی می‌شود)" : " · وضعیت X-Stok نامشخص"));
 
         ctx = new MciContext
         {
@@ -1042,28 +1110,42 @@ public static partial class LocalNet
         if (ctx == null)
             return (RebootOutcome.NotSent, MciNote.Length > 0 ? MciNote : "نشست ورود مودم برقرار نشد");
 
-        // ── ۳.۱ گزارش بازبینی: سازوکار احراز هویت هر مدل جداگانه ──
-        // LT643 (StokMode.Required): فرمان فقط با X-Stok — همان سازوکار مستند و آزموده.
-        // HA6400 (StokMode.None): این فریم‌ور اصلاً X-Stok ندارد و همه‌ی POSTهایش بدون آن می‌روند؛
-        //   ارسال بدون X-Stok سازوکار مستند همین مدل است (نه یک استثنای بی‌پشتوانه).
-        // نامشخص (StokMode.Unknown): هیچ فرمان خطرناکی ارسال نمی‌شود.
+        // ── ایراد ۱ گزارش جدید: تصمیم فقط از روی «مدل واقعی» مودم — نه از نبودِ X-Stok ──
+        // ورود موفق بدون X-Stok به‌تنهایی HA6400 بودن را ثابت نمی‌کند؛ مدل از API موجود
+        // (systeminfo.cgi?Command=GetSetting → product_model) خوانده و طبقه‌بندی می‌شود.
+        await DetectModelAsync(ctx, ct);
         string stokToSend;
         string familyNote;
-        switch (ctx.StokMode)
+        switch (ctx.Family)
         {
-            case MciStokMode.Required:
+            case MciModelFamily.Lt643:
+                // LT643 (مدل EG3013…): سازوکار مستند — POSTها فقط با X-Stok؛ بدون توکن هیچ فرمانی نمی‌رود
+                if (string.IsNullOrWhiteSpace(ctx.Stok))
+                {
+                    lock (MciLock) { if (ReferenceEquals(_mci, ctx)) _mci = null; _mciLastNote = ""; }
+                    ctx.Dispose();
+                    return (RebootOutcome.NotSent,
+                        $"مدل {ctx.Model} (خانواده‌ی LT643) شناسایی شد ولی X-Stok دریافت نشد — " +
+                        "طبق سازوکار مستند این مدل، ریبوت بدون X-Stok ارسال نمی‌شود");
+                }
                 stokToSend = ctx.Stok;
-                familyNote = "LT643 (با X-Stok)";
+                familyNote = ctx.Model + " (خانواده‌ی LT643 — با X-Stok)";
                 break;
-            case MciStokMode.None:
+            case MciModelFamily.Ha6400:
+                // HA6400 (مدل HA6400): صریحاً شناسایی شد؛ این فریم‌ور X-Stok ندارد و همه‌ی POSTهایش
+                // بدون آن می‌روند — ارسال بدون X-Stok سازوکار مستند همین مدل است
                 stokToSend = "";
-                familyNote = "HA6400 (بدون X-Stok — سازوکار مستند این فریم‌ور)";
+                familyNote = ctx.Model + " (خانواده‌ی HA6400 — بدون X-Stok؛ سازوکار مستند همین مدل)";
                 break;
             default:
+                // مدل شناسایی نشد یا شناخته‌شده نیست — برای مدل تأییدنشده هیچ فرمان خطرناکی ارسال نمی‌شود
+                lock (MciLock) { if (ReferenceEquals(_mci, ctx)) _mci = null; _mciLastNote = ""; }
                 ctx.Dispose();
                 return (RebootOutcome.NotSent,
-                    "سازوکار احراز هویت این مودم مشخص نیست (دریافت X-Stok با خطای ارتباطی روبه‌رو شد)؛ " +
-                    "طبق سیاست ایمنی، فرمان ریبوت ارسال نشد");
+                    ctx.Model.Length == 0
+                        ? "مدل مودم از systeminfo.cgi شناسایی نشد — طبق سیاست ایمنی فرمان ریبوت ارسال نشد " +
+                          "(ورود موفق بدون X-Stok به‌تنهایی HA6400 بودن را ثابت نمی‌کند)"
+                        : $"مدل «{ctx.Model}» شناخته‌شده نیست — برای مدل تأییدنشده فرمان خطرناک ارسال نمی‌شود");
         }
 
         // ── ۳.۳ گزارش بازبینی: تفکیک «شکست پیش از ارسال» از «شکست پس از ارسال» ──
@@ -1085,11 +1167,14 @@ public static partial class LocalNet
         string note;
         if (!result.ok)
         {
-            // اتصال TCP برقرار شده بود و درخواست رفت؛ پاسخی نیامده — دقیقاً همان حالتی که مودم فرمان را گرفته و
-            // پیش از پاسخ ارتباط را بریده باشد. نتیجه نامشخص است و فرمان تکراری نمی‌رود.
-            outcome = RebootOutcome.Indeterminate;
-            note = "فرمان ریبوت به " + familyNote + " ارسال شد ولی پاسخی نرسید (" +
-                   (result.err.Length > 0 ? result.err : "قطع ارتباط") + ")؛ نتیجه نامشخص است";
+            // ایراد ۳ گزارش جدید: تفکیک دقیق بر اساس «نوع خطا» — خطاهای اتصال/نام یعنی درخواست
+            // هرگز ارسال نشده (NotSent)؛ قطع حین پاسخ/تایم‌اوت یعنی ممکن است رفته باشد (Indeterminate).
+            outcome = ClassifySendFailure(result.err);
+            note = outcome == RebootOutcome.NotSent
+                ? "اتصال/ارسال فرمان ریبوت برقرار نشد (" + (result.err.Length > 0 ? result.err : "خطای اتصال") +
+                  ") — فرمان ارسال نشد"
+                : "فرمان ریبوت به " + familyNote + " ارسال شد ولی پاسخی نرسید (" +
+                  (result.err.Length > 0 ? result.err : "قطع ارتباط") + ")؛ نتیجه نامشخص است";
         }
         else if (LooksLikeHtmlLogin(result.body) || LooksLikeMciFamilyLogin(result.body))
         {
@@ -1097,15 +1182,18 @@ public static partial class LocalNet
             outcome = RebootOutcome.Rejected;
             note = "مودم به‌جای پاسخ فرمان، صفحه‌ی ورود برگرداند (نشست منقضی شده)؛ ریبوت انجام نشد";
         }
-        else if (result.code is >= 200 and < 400)
+        else if (result.code is >= 200 and < 300)
         {
+            // ایراد ۳: فقط 2xx «موفق» است — کدهای 3xx (ازجمله Redirect دنبال‌نشده‌ی غیرهم‌مبدأ) موفقیت حساب نمی‌شوند
             outcome = RebootOutcome.Succeeded;
             note = "فرمان Command=Reset به " + familyNote + " ارسال و پاسخ موفق دریافت شد؛ قطع ارتباط مودم طبیعی است";
         }
         else
         {
             outcome = RebootOutcome.Rejected;
-            note = "مودم فرمان ریبوت را رد کرد (HTTP " + result.code + ")؛ ریبوت انجام نشد";
+            note = result.code is >= 300 and < 400
+                ? "پاسخ غیرمنتظره‌ی Redirect (HTTP " + result.code + ") — ریبوت تأیید نشد"
+                : "مودم فرمان ریبوت را رد کرد (HTTP " + result.code + ")؛ ریبوت انجام نشد";
         }
 
         lock (MciLock)
