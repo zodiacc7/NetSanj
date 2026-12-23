@@ -1,0 +1,272 @@
+{
+  "format": "netsanj.modem-profile",
+  "formatVersion": 1,
+  "id": "mci-ha6400",
+  "profileVersion": "1.0.0",
+  "label": { "fa": "MCI HA6400", "en": "MCI HA6400" },
+  "vendor": "MCI",
+  "model": "HA6400 — firmware 3.1.4",
+  "notes": {
+    "fa": "هم‌خانواده‌ی LT643 با همان CGI+XML، ولی همه‌چیز پشت ورود است و درخواست‌های بدون Referer را با صفحه‌ی ورود جواب می‌دهد. getSessinStok ندارد و POSTها X-Stok نمی‌خواهند.",
+    "en": "Same family as LT643 (CGI+XML), but everything is behind login and requests without a Referer get the login page. It has no getSessinStok and POSTs do not need X-Stok."
+  },
+  "technology": "lte",
+  "technologyDetail": { "lteCategory": "LTE-A", "simPlmn": "43235 (MTN Irancell)" },
+
+  "match": {
+    "priority": 30,
+    "probes": [
+      {
+        "confidence": "strong",
+        "http": {
+          "method": "GET",
+          "path": "/",
+          "expect": { "bodyRegex": "HA6400" }
+        }
+      },
+      {
+        "confidence": "medium",
+        "http": {
+          "method": "GET",
+          "path": "/cgi-bin/login.cgi?Command=getLoginStok",
+          "expect": { "status": 200, "bodyContains": "login_stok" }
+        }
+      },
+      { "confidence": "weak", "gatewayHint": ["192.168.0.1"] }
+    ],
+    "excludeIf": [
+      { "http": { "method": "GET", "path": "/", "expect": { "bodyContains": "EG3013TW" } } }
+    ]
+  },
+
+  "connection": {
+    "transport": "http",
+    "style": "cgi-xml",
+    "defaultHosts": ["192.168.0.1", "192.168.1.1"],
+    "defaultPort": 80,
+    "tls": { "mode": "prefer", "acceptSelfSigned": true },
+    "timeoutMs": 2500,
+    "defaultHeaders": {
+      "User-Agent": "NetSanj",
+      "Referer": "{base}/Login.html",
+      "X-Requested-With": "XMLHttpRequest"
+    }
+  },
+
+  "auth": {
+    "method": "form-session",
+    "credentials": {
+      "required": true,
+      "transform": "none",
+      "usernameHint": { "fa": "معمولاً admin", "en": "usually admin" },
+      "passwordHint": { "fa": "معمولاً پشت دستگاه", "en": "usually on the device label" }
+    },
+    "login": {
+      "steps": [
+        {
+          "id": "loginStok",
+          "request": {
+            "method": "GET",
+            "path": "/cgi-bin/login.cgi?Command=getLoginStok",
+            "headers": { "Referer": "{base}/Login.html", "X-Requested-With": "XMLHttpRequest" }
+          },
+          "extract": { "loginStok": { "from": "body", "xmlTag": "login_stok" } }
+        },
+        {
+          "id": "check",
+          "request": {
+            "method": "POST",
+            "path": "/cgi-bin/login.cgi",
+            "body": "Command=setUserCheck&input_URN={username}&rand_PWD={password}",
+            "headers": {
+              "X-Stok": "{loginStok}",
+              "Referer": "{base}/Login.html",
+              "X-Requested-With": "XMLHttpRequest"
+            },
+            "contentType": "application/x-www-form-urlencoded"
+          },
+          "extract": { "state": { "from": "body", "xmlTag": "state" } },
+          "branches": [
+            { "when": { "var": "state", "equals": "2" }, "then": "logoutAllusers", "delayMs": 1200, "retry": "check" },
+            { "when": { "var": "state", "equals": "4" }, "fail": "wrongPassword" },
+            { "when": { "var": "state", "notIn": ["1", "2"] }, "fail": "loginRejected" }
+          ]
+        },
+        {
+          "id": "logoutAllusers",
+          "request": {
+            "method": "POST",
+            "path": "/cgi-bin/login.cgi",
+            "body": "Command=logoutAllusers&input_URN={username}&rand_PWD={password}",
+            "headers": {
+              "X-Stok": "{loginStok}",
+              "Referer": "{base}/Login.html",
+              "X-Requested-With": "XMLHttpRequest"
+            },
+            "contentType": "application/x-www-form-urlencoded"
+          }
+        },
+        {
+          "id": "finish",
+          "request": {
+            "method": "POST",
+            "path": "/cgi-bin/login.cgi",
+            "body": "Command=setLOGINvalue&input_URN={username}&rand_PWD={password}",
+            "headers": {
+              "X-Stok": "{loginStok}",
+              "Referer": "{base}/Login.html",
+              "X-Requested-With": "XMLHttpRequest"
+            },
+            "contentType": "application/x-www-form-urlencoded"
+          },
+          "extract": { "finalState": { "from": "body", "xmlTag": "state" } },
+          "branches": [
+            { "when": { "var": "finalState", "notIn": ["", "1"] }, "fail": "loginRejected" }
+          ]
+        }
+      ]
+    },
+    "session": {
+      "type": "cookie",
+      "cookieNames": ["session_id"],
+      "ttlMinutes": 8,
+      "expiredWhen": { "bodyLooksLikeLoginPage": true }
+    },
+    "lockout": {
+      "maxFailures": 3,
+      "lockMinutes": 3,
+      "note": {
+        "fa": "مودم پس از ۳ تلاش ناموفق ۳ دقیقه قفل می‌شود؛ برنامه ۵ دقیقه صبر می‌کند.",
+        "en": "The device locks for 3 minutes after 3 failed attempts; the app waits 5 minutes."
+      }
+    }
+  },
+
+  "capabilities": {
+    "signal": true,
+    "usage": true,
+    "devices": true,
+    "wan": true,
+    "uptime": true,
+    "reboot": true
+  },
+
+  "commands": {
+    "info": {
+      "request": {
+        "method": "GET",
+        "path": "/cgi-bin/systeminfo.cgi?Command=GetSetting",
+        "headers": { "Referer": "{base}/overview.html" }
+      },
+      "parse": { "type": "xml" },
+      "map": {
+        "model":     { "from": "product_model" },
+        "firmware":  { "from": "fw_version" },
+        "uptimeSec": { "from": "uptime", "transform": ["uptimeTextToSec"] }
+      }
+    },
+    "signal": {
+      "request": {
+        "method": "GET",
+        "path": "/cgi-bin/wirelessstatus.cgi?Command=GetWireless",
+        "headers": { "Referer": "{base}/overview.html" }
+      },
+      "parse": { "type": "xml" },
+      "map": {
+        "rsrp":     { "from": "interrsrp", "transform": ["firstNumber", "stripUnit"] },
+        "rsrq":     { "from": "rsrq", "transform": ["firstNumber", "stripUnit"] },
+        "sinr":     { "from": "sinr", "transform": ["firstNumber"] },
+        "band":     { "from": "band", "transform": ["bandLabel"] },
+        "earfcn":   { "from": "earfcn", "transform": ["num"] },
+        "cellId":   { "from": "cell_id" },
+        "operator": { "from": "plmn", "transform": ["plmnToOperator"] }
+      }
+    },
+    "usage": {
+      "request": {
+        "method": "GET",
+        "path": "/cgi-bin/net_statistics.cgi?Command=getNetStat",
+        "headers": { "Referer": "{base}/overview.html" }
+      },
+      "parse": { "type": "xml" },
+      "map": {
+        "rxBytes": { "from": "rx_volume", "transform": ["unitToBytes"] },
+        "txBytes": { "from": "tx_volume", "transform": ["unitToBytes"] },
+        "period":  { "from": "month" }
+      }
+    },
+    "devices": {
+      "request": {
+        "method": "GET",
+        "path": "/cgi-bin/dhcpcliinfo.cgi?Command=getDhcpList",
+        "headers": { "Referer": "{base}/overview.html" }
+      },
+      "parse": { "type": "xml", "root": "clilist" },
+      "map": { "deviceCount": { "from": "count(clilist)", "transform": ["num"] } }
+    },
+    "wan": {
+      "request": {
+        "method": "GET",
+        "path": "/cgi-bin/pdn_info.cgi?Command=getPDNInfo",
+        "headers": { "Referer": "{base}/overview.html" }
+      },
+      "parse": { "type": "xml" },
+      "map": {
+        "wanIp": { "from": "wan_ip" },
+        "dns":   { "from": "dns1" }
+      }
+    },
+    "reboot": {
+      "dangerous": true,
+      "request": {
+        "method": "POST",
+        "path": "/cgi-bin/systemreboot.cgi",
+        "body": "Command=Reset",
+        "headers": {
+          "Referer": "{base}/system_reboot.html",
+          "X-Requested-With": "XMLHttpRequest"
+        },
+        "contentType": "application/x-www-form-urlencoded"
+      },
+      "confirm": {
+        "indeterminateWhen": [ { "transportError": true } ],
+        "rejectedWhen": [
+          { "bodyLooksLikeLoginPage": true, "reason": "sessionExpired" },
+          { "httpStatusNotIn": [200, 204, 302], "reason": "httpError" }
+        ],
+        "succeededWhen": [ { "httpStatusIn": [200, 204, 302] } ]
+      },
+      "verify": [
+        { "strategy": "gateway-cycle", "timeoutSec": 180, "expectDrop": true },
+        { "strategy": "uptime-drop" },
+        { "strategy": "internet-recovery" }
+      ],
+      "verifyMode": "any",
+      "onIndeterminate": "block-resend-until-resolved",
+      "pendingTimeoutSec": 900,
+      "minIntervalSec": 300
+    }
+  },
+
+  "safety": {
+    "forbiddenRequestPatterns": ["RestoreDefault", "FactoryReset", "factory-reset"],
+    "commandPolicy": {
+      "reboot": { "requireConfirm": true, "dryRunSupported": true, "minIntervalSec": 300 }
+    }
+  },
+
+  "errors": {
+    "wrongPassword": { "fa": "رمز مودم اشتباه است (مودم بعد از ۳ تلاش ناموفق، ۳ دقیقه قفل می‌شود)", "en": "Wrong modem password (the device locks 3 minutes after 3 failed attempts)" },
+    "userBusy": { "fa": "کاربر دیگری از صفحه‌ی مودم استفاده می‌کند و خروجش نپذیرفته شد", "en": "Another user is using the modem UI and could not be logged out" },
+    "sessionExpired": { "fa": "نشست مودم منقضی شد؛ دوباره وارد می‌شویم", "en": "Modem session expired; logging in again" },
+    "lockedOut": { "fa": "مودم در حالت قفل ورود است؛ چند دقیقه صبر کنید", "en": "The modem login is locked out; wait a few minutes" }
+  },
+
+  "ui": {
+    "settingsFields": [],
+    "notes": {
+      "fa": "روی HA6400 مقدارهای سیگنال چهارآنتنه به‌صورت اسلش‌دار می‌آیند (مثل interrsrp) و با firstNumber خوانده می‌شوند. PLMN سیم‌کارت 43235 (ایرانسل) است.",
+      "en": "HA6400 reports four-antenna signal values slash-separated (e.g. interrsrp), parsed with firstNumber. The SIM PLMN is 43235 (Irancell)."
+    }
+  }
+}
