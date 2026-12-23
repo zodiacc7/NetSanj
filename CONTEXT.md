@@ -390,3 +390,10 @@ WAN، دستگاه‌ها و مهم: `net_statistics` روی HA6400 هم هست 
 - پروفایل‌ها: هیچ پروفایلی داخل برنامه نیست (حذف Content از csproj)؛ Reload فقط پوشه‌ی کاربر؛ FetchIndexAsync فقط index.json (با labelFa/labelEn اضافه‌شده به index.json)؛ DownloadProfileAsync/EnsureProfileAsync فقط یک پروفایل؛ حذف UpdateFromGitHubAsync و دکمه‌ی «دریافت از گیتهاب»؛ ProfileIdFor(model,vendor)؛ Vendor در ModemStats + برچسب‌گذاری Huawei/ZTE در ReadModemAsync.
 - UI: فهرست نوع مودم از ایندکس گیتهاب (آفلاین → فهرست ثابت)؛ انتخاب دستی → دانلود همان یکی (با محافظ _populatingModemTypes)؛ auto → دانلود پروفایل شناسایی‌شده (یک‌بار/نشست، خنک‌سازی ۵ دقیقه)؛ نمایش تطبیقی SignalPathPanel/AutoRebootPanel بر اساس نوع مودم؛ دکمه‌ی ریبوت دستی با تأیید MessageBox (پیش‌فرض انصراف) + ثبت در تاریخچه/history.csv؛ AlignModemValues (فا=راست‌چین، en=چپ‌چین برای RSRP/RSRQ/SINR/Band/گیت‌وی/آپلینک)؛ LblBandNet و همه‌ی رشته‌های hardcode → Lang + Lang.ModemNote برای یادداشت‌های NetCore؛ جدول «سایر اطلاعات مودم» (BuildModemInfoTable، ردیف راه‌راه، بدون IMEI/سریال).
 - نسخه: 2.0.0.pre.2 (csproj/Lang/release.yml)؛ ۱۱۲ تست ثبت‌شده؛ پاسخ: docs/modem-profile/REPORT5-RESPONSE.md. انتشار با اجرای دستی Workflow پس از ادغام PR #14 (دستور صریح کاربر).
+
+
+## به‌روزرسانی ۲۰۲۶-۱۲-۲۳ — انتشار v2.0.0.pre.2 (دستور صریح کاربر)
+- PR #14 (۸ تغییر) در main ادغام شد (main = 1d26332، CI run 51439608765 سبز: ۱۱۲ تست، ۰ شکست، ۰ هشدار).
+- انتشار با اجرای دستی: gh workflow run release.yml --ref main -f version=2.0.0.pre.2 — run ‏51440568031 موفق.
+- Release v2.0.0.pre.2 — Pre-release، تگ روی 1d26332، Portable (~۶۶MB) + Light (~۱٫۱MB) + SHA256SUMS؛ بدنه‌ی فارسی ۸ بندی درج شد. Latest پایدار همچنان v1.6.1.
+- نکته: پس از ساخت، gh release list موقتاً Latest نشان می‌داد؛ با --prerelease درست شد و /releases/latest دوباره v1.6.1 است.
