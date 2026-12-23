@@ -182,7 +182,10 @@ public sealed class BranchSpec
 public sealed class WhenSpec
 {
     public string? Var { get; set; }
-    public string? Equals { get; set; }
+
+    /// <summary>کلید JSON همان «equals» است؛ نام پراپرتی EqualsValue تا با object.Equals تداخل نکند (CS0108)</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("equals")]
+    public string? EqualsValue { get; set; }
     public List<string>? In { get; set; }
     public List<string>? NotIn { get; set; }
     public string? Contains { get; set; }

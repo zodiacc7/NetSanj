@@ -695,7 +695,7 @@ public static class ModemProfileValidator
                         Add(list, pid, vp + ".timeoutSec", "timeoutSec باید ۱۰ تا ۹۰۰ باشد", "timeoutSec must be 10-900");
                     if (v.Strategy == "poll")
                     {
-                        if (string.IsNullOrEmpty(v.Command) || cmd == null)
+                        if (string.IsNullOrEmpty(v.Command))
                             Add(list, pid, vp + ".command", "استراتژی poll نام فرمان می‌خواهد", "poll strategy requires a command name");
                         if (v.EverySec is not (>= 2 and <= 120))
                             Add(list, pid, vp + ".everySec", "برای poll، everySec باید ۲ تا ۱۲۰ باشد", "poll requires everySec between 2 and 120");
