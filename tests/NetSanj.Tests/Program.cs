@@ -101,6 +101,7 @@ internal static class Program
         await Test("Reboot: HA6400 بدون X-Stok — ریبوت با سازوکار مستند خودش ارسال می‌شود (۳.۱)", RebootHa6400WithoutStokOk);
         await Test("Reboot: سازوکار X-Stok نامشخص → فرمان ارسال نمی‌شود (۳.۱)", RebootStokMechanismUnknownNotSent);
         await Test("Reboot: قطع ارتباط «پیش از ارسال» → NotSent نه نامشخص (۳.۳)", RebootPreSendDropNotSent);
+        await Test("Reboot: میزبان عمومی/نامعتبر → ارسال نمی‌شود (§5.8)", RebootPublicHostBlocked);
         await Test("Reboot: ورود ناموفق → NotSent و شمرده نمی‌شود", RebootLoginFailureNotSent);
         await Test("Policy: نتیجه‌ی نامشخص ارسال مجدد را مسدود می‌کند (بحرانی)", PolicyIndeterminateBlocksResend);
         await Test("Policy: چرخه‌ی Gateway به‌تنهایی تأیید قطعی نیست (§4)", PolicyGatewayCycleAloneNotEnough);
@@ -133,6 +134,11 @@ internal static class Program
         await Test("Validator: متغیر تعریف‌نشده، retry بی‌سقف و چرخه‌ی then رد می‌شوند", LoginVariableAndCycleChecks);
         await Test("Resolver: رمزگذاری زمینه‌ای و جلوگیری از تزریق (بند ۳.۱)", VariableResolverSecurity);
         await Test("TargetPolicy: مقصد خصوصی/عمومی، IPv4/IPv6 و پورت‌ها (بند ۳.۲)", TargetPolicyRules);
+        await Test("GuardedHttp: loopback پیش‌فرض مسدود و فقط با opt-in باز می‌شود (۳.۲)", GuardedHttpLoopbackPolicy);
+        await Test("GuardedHttp: Redirect به مقصد عمومی و مقصد عمومیِ اولیه رد می‌شوند (۳.۲)", GuardedHttpRedirectAndPublicBlocked);
+        await Test("Resolver: حذف راز کوتاه، فهرست صریح حساس و نویسه‌ی کنترلی هدر (۳.۶)", ResolverRedactionAndControlChars);
+        await Test("Validator: پورت خارج از فهرست مجاز، بازتعریف استخراج و نام رزرو (۳.۷)", ValidatorPortAndExtractRules);
+        await Test("Store: شناسه/فایل تکراری در فهرست رد و نسخه‌ی ناشناخته با پیام روشن (۳.۸)", StoreIndexDuplicatesAndVersionMessage);
         await Test("Store: بارگذاری + تقدم پوشه‌ی کاربر + گزارش فایل خراب", StoreReloadAndUserOverride);
         await Test("Store: پارس فهرست و انتخاب پروفایل‌های نیازمند به‌روزرسانی", StoreIndexParseAndDiff);
         await Test("Store: نگاشت نوع‌های قدیمی به شناسه‌ی پروفایل", StoreLegacyTypeNormalization);
@@ -1446,6 +1452,17 @@ internal static class Program
         finally { LocalNet.ResetMci(); }
     }
 
+    private static async Task RebootPublicHostBlocked()
+    {
+        // §5.8: هیچ درخواست شبکه‌ای نباید سیاست مقصد را دور بزند — میزبان عمومی بدون هیچ اتصالی رد می‌شود
+        var (o1, n1) = await LocalNet.RebootMciAsync("example.com", 80, "admin", "pass", 2000, false);
+        Assert(o1 == RebootOutcome.NotSent && n1.Contains("مجاز نیست"), "public host must be NotSent: " + o1 + " / " + n1);
+        var (o2, n2) = await LocalNet.RebootMciAsync("8.8.8.8", 80, "admin", "pass", 2000, false);
+        Assert(o2 == RebootOutcome.NotSent, "public IP must be NotSent: " + o2);
+        var (o3, n3) = await LocalNet.RebootMciAsync("evil\r\nhost", 80, "admin", "pass", 2000, false);
+        Assert(o3 == RebootOutcome.NotSent, "CR/LF host must be NotSent: " + o3);
+    }
+
     // ───────────── ریبوت خودکار: منطق تصمیم و تأیید (AutoRebootController) ─────────────
 
     private static readonly DateTime T0 = new(2026, 6, 1, 12, 0, 0);
@@ -2557,15 +2574,25 @@ internal static class Program
         Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("10.0.0.5")), "10/8 must be private");
         Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("172.16.0.1")), "172.16/12 must be private");
         Assert(!ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("172.32.0.1")), "172.32/16 must NOT be private");
-        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("127.0.0.1")), "loopback must be allowed");
+        // گزارش ۳.۲: Loopback به‌صورت پیش‌فرض «مسدود» است و فقط با opt-in صریح باز می‌شود
+        Assert(!ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("127.0.0.1")), "loopback must be blocked by default (۳.۲)");
+        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("127.0.0.1"), allowLoopback: true), "loopback must open with explicit opt-in");
+        Assert(ModemTargetPolicy.IsLoopback(IPAddress.Parse("127.0.0.1")) && ModemTargetPolicy.IsLoopback(IPAddress.Parse("::1")), "IsLoopback detection");
+        Assert(!ModemTargetPolicy.IsLoopback(IPAddress.Parse("192.168.1.1")), "private is not loopback");
         Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("169.254.1.1")), "link-local must be allowed");
         Assert(!ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("8.8.8.8")), "public IP must be rejected");
         // IPv6
-        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("::1")), "::1 must be allowed");
+        Assert(!ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("::1")), "::1 must be blocked by default (۳.۲)");
+        Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("::1"), allowLoopback: true), "::1 with explicit opt-in");
+        Assert(!ModemTargetPolicy.IsAllowedHostString("127.0.0.1"), "loopback literal host must be blocked by default");
+        Assert(ModemTargetPolicy.IsAllowedHostString("127.0.0.1", allowLoopback: true), "loopback literal host with opt-in");
+        Assert(!ModemTargetPolicy.IsAllowedHostString("[::1]"), "bracketed IPv6 loopback blocked by default");
+        Assert(ModemTargetPolicy.IsAllowedHostString("[fd00::1]"), "bracketed ULA host must be allowed");
         Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("fe80::1")), "fe80::/10 must be allowed");
         Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("fd00::1")), "fc00::/7 must be allowed");
         Assert(!ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("2001:4860::8888")), "public IPv6 must be rejected");
         Assert(ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("::ffff:192.168.1.1")), "IPv4-mapped private must be unwrapped and allowed");
+        Assert(!ModemTargetPolicy.IsPrivateIp(IPAddress.Parse("::ffff:127.0.0.1")), "IPv4-mapped loopback must stay blocked by default");
         // نام میزبان
         Assert(ModemTargetPolicy.IsAllowedHostString("192.168.1.1"), "private IP literal must be allowed");
         Assert(ModemTargetPolicy.IsAllowedHostString("modem"), "single-label hostname must be allowed");
@@ -2578,6 +2605,8 @@ internal static class Program
         Assert(ModemTargetPolicy.IsAllowedPort(80) && ModemTargetPolicy.IsAllowedPort(443) && ModemTargetPolicy.IsAllowedPort(22), "standard modem ports must be allowed");
         Assert(!ModemTargetPolicy.IsAllowedPort(445) && !ModemTargetPolicy.IsAllowedPort(25), "non-modem ports must be rejected");
         Assert(ModemTargetPolicy.AreAllResolvedAddressesAllowed(new[] { IPAddress.Parse("192.168.1.1"), IPAddress.Parse("10.0.0.1") }), "all-private DNS answers must pass");
+        Assert(!ModemTargetPolicy.AreAllResolvedAddressesAllowed(new[] { IPAddress.Parse("192.168.1.1"), IPAddress.Parse("127.0.0.1") }), "one loopback in DNS answers must fail by default");
+        Assert(ModemTargetPolicy.AreAllResolvedAddressesAllowed(new[] { IPAddress.Parse("127.0.0.1") }, allowLoopback: true), "loopback DNS answers pass only with opt-in");
         Assert(!ModemTargetPolicy.AreAllResolvedAddressesAllowed(new[] { IPAddress.Parse("192.168.1.1"), IPAddress.Parse("8.8.8.8") }), "mixed DNS answers must fail (ضد rebinding)");
         Assert(!ModemTargetPolicy.AreAllResolvedAddressesAllowed(Array.Empty<IPAddress>()), "empty DNS answers must fail");
         return Task.CompletedTask;
@@ -2718,17 +2747,191 @@ internal static class Program
         }
     }
 
-    /// <summary>سرور HTTP کوچک مسیرمحور برای تست «دریافت پروفایل از گیتهاب» — بدون وابستگی</summary>
+    private static async Task GuardedHttpLoopbackPolicy()
+    {
+        // گزارش ۳.۲: loopback به‌صورت پیش‌فرض مسدود است — حتی برای سرور محلی خودمان
+        var files = new Dictionary<string, byte[]> { ["hello"] = Encoding.UTF8.GetBytes("world") };
+        await using var srv = new ProfileWebServer(files);
+
+        using var strict = GuardedModemHttp.CreateClient(2500);   // پیش‌فرض برنامه
+        bool blocked = false;
+        try
+        {
+            using var resp = await GuardedModemHttp.SendWithPolicyAsync(strict,
+                new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{srv.Port}/hello"), false, 3, CancellationToken.None);
+        }
+        catch (Exception) { blocked = true; }
+        Assert(blocked, "loopback target must be blocked by default (سیاست مقصد — ۳.۲)");
+
+        // فقط با opt-in صریح (مخصوص تست) باز می‌شود
+        using var testing = GuardedModemHttp.CreateClient(2500, allowLoopbackForTesting: true);
+        using var ok = await GuardedModemHttp.SendWithPolicyAsync(testing,
+            new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{srv.Port}/hello"), true, 3, CancellationToken.None);
+        Assert((int)ok.StatusCode == 200, "explicit opt-in must reach the local test server; got " + (int)ok.StatusCode);
+    }
+
+    private static async Task GuardedHttpRedirectAndPublicBlocked()
+    {
+        // سرور محلی: /redirect-public → 302 به example.com (عمومی)؛ /redirect-ok → 302 به /hello؛ /hello → 200
+        var files = new Dictionary<string, byte[]> { ["hello"] = Encoding.UTF8.GetBytes("world") };
+        var redirects = new Dictionary<string, string>
+        {
+            ["redirect-public"] = "http://example.com/steal",
+            ["redirect-ok"] = "/hello"
+        };
+        await using var srv = new ProfileWebServer(files, redirects);
+
+        using var client = GuardedModemHttp.CreateClient(2500, allowLoopbackForTesting: true);
+
+        // ۱) مقصد عمومی در همان درخواست اول — پیش از هر اتصالی رد می‌شود (آفلاین هم قطعی است)
+        bool publicBlocked = false;
+        try
+        {
+            using var resp = await GuardedModemHttp.SendWithPolicyAsync(client,
+                new HttpRequestMessage(HttpMethod.Get, "http://example.com/"), true, 3, CancellationToken.None);
+        }
+        catch (ModemTargetPolicyException) { publicBlocked = true; }
+        Assert(publicBlocked, "public host must be rejected before any connection (۳.۲)");
+
+        // ۲) Redirect به مقصد عمومی — کل درخواست رد می‌شود (اعتبارسنجی دوباره‌ی هر پرش)
+        bool redirectBlocked = false;
+        try
+        {
+            using var resp = await GuardedModemHttp.SendWithPolicyAsync(client,
+                new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{srv.Port}/redirect-public"), true, 3, CancellationToken.None);
+        }
+        catch (ModemTargetPolicyException) { redirectBlocked = true; }
+        Assert(redirectBlocked, "redirect to a public host must be rejected (۳.۲)");
+
+        // ۳) Redirect به مقصد مجاز — دنبال می‌شود
+        using var followed = await GuardedModemHttp.SendWithPolicyAsync(client,
+            new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{srv.Port}/redirect-ok"), true, 3, CancellationToken.None);
+        Assert((int)followed.StatusCode == 200, "redirect to an allowed target must be followed; got " + (int)followed.StatusCode);
+    }
+
+    private static Task ResolverRedactionAndControlChars()
+    {
+        // گزارش ۳.۶: راز کوتاه هم باید حذف شود (قبلاً طول کمتر از ۳ نادیده گرفته می‌شد)
+        var vars = new Dictionary<string, string?>
+        {
+            ["password"] = "xy9",     // کوتاه — قبلاً ردکت نمی‌شد
+            ["tan"] = "9981",         // نام حساس نیست؛ فقط با فهرست صریح حساس می‌شود
+            ["username"] = "admin"
+        };
+        string log1 = VariableResolver.RedactSecrets("ورود با xy9 انجام شد", vars);
+        Assert(!log1.Contains("xy9") && log1.Contains("***"), "short password must be redacted: " + log1);
+
+        string log2 = VariableResolver.RedactSecrets("کد 9981 و کاربر admin", vars, new[] { "tan" });
+        Assert(!log2.Contains("9981") && log2.Contains("admin"), "explicitly declared sensitive var must be redacted; non-sensitive kept: " + log2);
+        // بدون فهرست صریح، «tan» حساس نیست — رفتار باید صریح و قابل پیش‌بینی باشد
+        string log3 = VariableResolver.RedactSecrets("کد 9981", vars);
+        Assert(log3.Contains("9981"), "without explicit declaration, non-sensitive name is kept (قانون صریح)");
+
+        // نویسه‌ی کنترلی غیر از CR/LF در هدر هم باید رد شود
+        vars["bad"] = "a\u0001b";
+        var h = VariableResolver.Resolve("{bad}", vars, VariableContext.Header);
+        Assert(!h.Ok, "control character in header variable must be rejected (۳.۶)");
+        // تشخیص نام حساس
+        Assert(VariableResolver.IsSensitiveName("password") && VariableResolver.IsSensitiveName("sess_stok") &&
+               VariableResolver.IsSensitiveName("api_key"), "sensitive name heuristic");
+        Assert(!VariableResolver.IsSensitiveName("username") && !VariableResolver.IsSensitiveName("host"), "non-sensitive names");
+        return Task.CompletedTask;
+    }
+
+    private static Task ValidatorPortAndExtractRules()
+    {
+        // ۳.۷: پورت پیش‌فرض خارج از فهرست مجاز
+        var p = LoadShipped("LT643.json");
+        p.Connection!.DefaultPort = 9999;
+        var errs = ModemProfileValidator.Validate(p);
+        Assert(errs.Any(e => e.Path == "connection.defaultPort" && !e.IsWarning), "port outside allowed list must be rejected (۳.۲/۳.۷)");
+        p.Connection.DefaultPort = 80;
+        Assert(!ModemProfileValidator.HasErrors(ModemProfileValidator.Validate(p)), "port 80 is allowed — profile valid again");
+
+        // ۳.۷: استخراج با نام رزروشده
+        string jsonReserved = """
+        {"format":"netsanj.modem-profile","formatVersion":1,"id":"t-reserved","profileVersion":"1.0.0",
+         "label":{"fa":"تست","en":"Test"},"technology":"lte",
+         "connection":{"transport":"http","style":"form-html","defaultHosts":["192.168.1.1"],"defaultPort":80},
+         "auth":{"method":"form-session","login":{"totalTimeoutMs":5000,"steps":[
+           {"id":"s1","request":{"method":"GET","path":"/a"},"extract":{"password":{"from":"body","xmlTag":"pw"}}}]}},
+         "capabilities":{"signal":false,"usage":false,"devices":false,"wan":false,"uptime":false,"reboot":false},
+         "commands":{}}
+        """;
+        var pr = ModemProfileJson.Parse(jsonReserved);
+        Assert(pr != null, "reserved json must parse");
+        var er = ModemProfileValidator.Validate(pr);
+        Assert(er.Any(e => e.Path.Contains("extract.password") && !e.IsWarning), "extract into reserved name must be rejected (۳.۷)");
+
+        // ۳.۷: بازتعریف متغیر استخراج‌شده در دو مرحله
+        string jsonRedefine = """
+        {"format":"netsanj.modem-profile","formatVersion":1,"id":"t-redefine","profileVersion":"1.0.0",
+         "label":{"fa":"تست","en":"Test"},"technology":"lte",
+         "connection":{"transport":"http","style":"form-html","defaultHosts":["192.168.1.1"],"defaultPort":80},
+         "auth":{"method":"form-session","login":{"totalTimeoutMs":5000,"steps":[
+           {"id":"s1","request":{"method":"GET","path":"/a"},"extract":{"st":{"from":"body","xmlTag":"st"}}},
+           {"id":"s2","request":{"method":"GET","path":"/b"},"extract":{"st":{"from":"body","xmlTag":"st2"}}}]}},
+         "capabilities":{"signal":false,"usage":false,"devices":false,"wan":false,"uptime":false,"reboot":false},
+         "commands":{}}
+        """;
+        var pd = ModemProfileJson.Parse(jsonRedefine);
+        Assert(pd != null, "redefine json must parse");
+        var ed = ModemProfileValidator.Validate(pd);
+        Assert(ed.Any(e => !e.IsWarning && e.En.Contains("redefin")), "redefining an extracted variable must be rejected (۳.۷)");
+
+        // ۳.۶: sensitiveVars نامعتبر
+        var ps = LoadShipped("LT643.json");
+        ps.Auth!.SensitiveVars = new List<string> { "okName", "1bad" };
+        var es = ModemProfileValidator.Validate(ps);
+        Assert(es.Any(e => e.Path.StartsWith("auth.sensitiveVars") && !e.IsWarning), "invalid sensitiveVars name must be rejected");
+        return Task.CompletedTask;
+    }
+
+    private static Task StoreIndexDuplicatesAndVersionMessage()
+    {
+        string E(string id, string file) =>
+            "{\"id\":\"" + id + "\",\"file\":\"" + file + "\",\"profileVersion\":\"1.0.0\",\"sha256\":\"" + new string('a', 64) + "\"}";
+        string idx = "{\"format\":\"netsanj.modem-profile-index\",\"formatVersion\":1,\"profiles\":[";
+
+        // شناسه‌ی تکراری → کل فهرست رد
+        string dupId = idx + E("same-id", "A.json") + "," + E("same-id", "B.json") + "]}";
+        Assert(ModemProfileStore.TryParseIndex(dupId, out string fa1, out _) == null, "duplicate id must reject the whole index (۳.۸)");
+        Assert(fa1.Contains("تکراری"), "message must say duplicate: " + fa1);
+
+        // نام فایل تکراری → کل فهرست رد
+        string dupFile = idx + E("one-a", "A.json") + "," + E("two-b", "A.json") + "]}";
+        Assert(ModemProfileStore.TryParseIndex(dupFile, out string fa2, out _) == null, "duplicate file must reject the whole index (۳.۸)");
+        Assert(fa2.Contains("تکراری"), "message must say duplicate: " + fa2);
+
+        // نسخه‌ی قالب ناشناخته → پیام روشن
+        string badVer = "{\"format\":\"netsanj.modem-profile-index\",\"formatVersion\":2,\"profiles\":[]}";
+        Assert(ModemProfileStore.TryParseIndex(badVer, out string fa3, out string en3) == null, "unknown formatVersion must be rejected");
+        Assert(fa3.Contains("پشتیبانی نمی‌شود") && en3.Contains("not supported"), "clear bilingual message required: " + fa3);
+
+        // مسیر خارج از پوشه (../) → رد
+        string traversal = idx + E("ok-id", "../evil.json") + "]}";
+        Assert(ModemProfileStore.TryParseIndex(traversal, out _, out _) == null, "path traversal in file name must be rejected (۳.۸)");
+
+        // فهرست سالم → قبول
+        string good = idx + E("one-a", "A.json") + "," + E("two-b", "B.json") + "]}";
+        var okList = ModemProfileStore.TryParseIndex(good, out _, out _);
+        Assert(okList != null && okList.Count == 2, "healthy index must still parse");
+        return Task.CompletedTask;
+    }
+
+    /// <summary>سرور HTTP کوچک مسیرمحور برای تست «دریافت پروفایل از گیتهاب» و سیاست مقصد — بدون وابستگی</summary>
     private sealed class ProfileWebServer : IAsyncDisposable
     {
         private readonly TcpListener _listener;
         private readonly Dictionary<string, byte[]> _files;
+        private readonly Dictionary<string, string>? _redirects;
         private readonly CancellationTokenSource _cts = new();
         public int Port { get; }
 
-        public ProfileWebServer(Dictionary<string, byte[]> files)
+        public ProfileWebServer(Dictionary<string, byte[]> files, Dictionary<string, string>? redirects = null)
         {
             _files = files;
+            _redirects = redirects;
             _listener = new TcpListener(IPAddress.Loopback, 0);
             _listener.Start();
             Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
@@ -2759,6 +2962,14 @@ internal static class Program
                     string req = Encoding.ASCII.GetString(buf, 0, n);
                     var parts = req.Split(' ');
                     string path = parts.Length >= 2 ? parts[1].TrimStart('/') : "";
+                    if (_redirects != null && _redirects.TryGetValue(path, out string? location))
+                    {
+                        string rhead = "HTTP/1.1 302 Found\r\nLocation: " + location +
+                            "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        await s.WriteAsync(Encoding.ASCII.GetBytes(rhead), _cts.Token);
+                        await s.FlushAsync(_cts.Token);
+                        return;
+                    }
                     byte[] body = _files.TryGetValue(path, out var b) ? b : Array.Empty<byte>();
                     string head = "HTTP/1.1 " + (body.Length > 0 ? "200 OK" : "404 Not Found") +
                         "\r\nContent-Length: " + body.Length + "\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";

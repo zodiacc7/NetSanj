@@ -103,8 +103,22 @@ public static class ModemProfileValidator
                 Add(list, pid, "connection.tls", "تنظیمات tls فقط برای حمل http معنا دارد", "tls settings are only meaningful for the http transport");
             if (conn.Tls?.Mode != null && conn.Tls.Mode is not ("off" or "prefer" or "require"))
                 Add(list, pid, "connection.tls.mode", "حالت tls باید off/prefer/require باشد", "tls.mode must be off/prefer/require");
-            if (conn.DefaultPort is int port && (port < 1 || port > 65535))
-                Add(list, pid, "connection.defaultPort", "پورت باید بین ۱ و ۶۵۵۳۵ باشد", "port must be between 1 and 65535");
+            if (conn.DefaultPort is int port)
+            {
+                if (port < 1 || port > 65535)
+                    Add(list, pid, "connection.defaultPort", "پورت باید بین ۱ و ۶۵۵۳۵ باشد", "port must be between 1 and 65535");
+                else if (!ModemTargetPolicy.IsAllowedPort(port))
+                    Add(list, pid, "connection.defaultPort",
+                        $"پورت {port} در فهرست پورت‌های مجاز مدیریت مودم نیست ({string.Join("، ", ModemTargetPolicy.AllowedPorts)} — بند ۳.۲)",
+                        $"port {port} is not in the allowed modem management ports ({string.Join(", ", ModemTargetPolicy.AllowedPorts)})");
+            }
+            if (conn.DefaultHosts != null)
+            {
+                var seenHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var h in conn.DefaultHosts)
+                    if (!seenHosts.Add(h ?? ""))
+                        Add(list, pid, "connection.defaultHosts", $"میزبان «{h}» تکراری است", $"duplicate default host '{h}'", warning: true);
+            }
             if (conn.TimeoutMs is int t && (t < 500 || t > 30000))
                 Add(list, pid, "connection.timeoutMs", "timeoutMs باید بین ۵۰۰ و ۳۰۰۰۰ باشد", "timeoutMs must be between 500 and 30000");
             if (conn.Transport == "snmp" && conn.SnmpVersion is not ("2c" or "3"))
@@ -167,6 +181,18 @@ public static class ModemProfileValidator
             if (needsLogin && (auth.Login?.Steps == null || auth.Login.Steps.Count == 0))
                 Add(list, pid, "auth.login", $"برای روش {auth.Method} بلوک login با مراحل اجباری است",
                     $"auth.login with steps is required for method {auth.Method}");
+            if (auth.SensitiveVars != null)
+            {
+                var seenSv = new HashSet<string>(StringComparer.Ordinal);
+                for (int i = 0; i < auth.SensitiveVars.Count; i++)
+                {
+                    string sv = auth.SensitiveVars[i] ?? "";
+                    if (!StepIdRx.IsMatch(sv))
+                        Add(list, pid, $"auth.sensitiveVars[{i}]", "نام متغیر حساس نامعتبر است", "invalid sensitive variable name");
+                    else if (!seenSv.Add(sv))
+                        Add(list, pid, $"auth.sensitiveVars[{i}]", $"نام «{sv}» تکراری است", $"duplicate sensitive variable name '{sv}'");
+                }
+            }
             if (auth.Credentials?.Transform is string tr && tr is not ("none" or "base64" or "sha256-base64"))
                 Add(list, pid, "auth.credentials.transform", "تبدیل رمز باید none/base64/sha256-base64 باشد",
                     "credentials.transform must be none/base64/sha256-base64");
@@ -395,7 +421,9 @@ public static class ModemProfileValidator
                 "totalTimeoutMs must be between 1000 and 120000");
         var steps = login.Steps ?? new List<LoginStep>();
         var ids = new HashSet<string>(StringComparer.Ordinal);
-        var extractedSoFar = new HashSet<string>(StringComparer.Ordinal) { "username", "password", "base", "host", "port" };
+        var reservedVars = new HashSet<string>(StringComparer.Ordinal) { "username", "password", "base", "host", "port" };
+        var extractedSoFar = new HashSet<string>(reservedVars, StringComparer.Ordinal);
+        var definedExtracts = new HashSet<string>(StringComparer.Ordinal);   // ۳.۷: برای تشخیص بازتعریف
         for (int i = 0; i < steps.Count; i++)
         {
             var s = steps[i];
@@ -421,6 +449,14 @@ public static class ModemProfileValidator
                     string ep = $"{path}.extract.{kv.Key}";
                     if (!StepIdRx.IsMatch(kv.Key))
                         Add(list, pid, ep, "نام متغیر استخراج‌شده نامعتبر است", "invalid extracted variable name");
+                    else if (reservedVars.Contains(kv.Key))
+                        Add(list, pid, ep,
+                            $"نام «{kv.Key}» رزروشده است (username/password/base/host/port) — استخراج روی آن رفتار را مبهم می‌کند (گزارش ۳.۷)",
+                            $"'{kv.Key}' is reserved (username/password/base/host/port) — extracting into it is ambiguous");
+                    else if (!definedExtracts.Add(kv.Key))
+                        Add(list, pid, ep,
+                            $"متغیر «{kv.Key}» پیش‌تر استخراج شده است — بازتعریف متغیر استخراج‌شده ممنوع (رفتار بازتعریف باید روشن باشد؛ گزارش ۳.۷)",
+                            $"variable '{kv.Key}' was already extracted — redefining an extracted variable is forbidden (explicit redefinition rule)");
                     CheckExtract(list, pid, ep, kv.Value);
                 }
             }

@@ -78,8 +78,8 @@ public static class VariableResolver
                         "final path is invalid (.. or control characters — path traversal)");
                 break;
             case VariableContext.Header:
-                if (output.Contains('\r') || output.Contains('\n') || output.Contains('\0'))
-                    return Fail(res, "مقدار هدر پس از جایگذاری نامعتبر است (CR/LF)", "header value is invalid after substitution (CR/LF)");
+                if (output.Any(char.IsControl))
+                    return Fail(res, "مقدار هدر پس از جایگذاری نامعتبر است (نویسه‌ی کنترلی)", "header value is invalid after substitution (control characters)");
                 break;
             case VariableContext.Query:
             case VariableContext.Form:
@@ -114,11 +114,12 @@ public static class VariableResolver
                 }
                 return Uri.EscapeDataString(value);
             case VariableContext.Header:
-                if (value.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0)
+                // همه‌ی نویسه‌های کنترلی در هدر ممنوع‌اند (گزارش بازبینی ۳.۶) — نه فقط CR/LF
+                if (value.Any(char.IsControl))
                 {
                     rx.Ok = false;
-                    rx.ErrorFa = $"مقدار متغیر «{name}» برای هدر مجاز نیست (CR/LF — Header Injection)";
-                    rx.ErrorEn = $"value of variable '{name}' is not allowed in a header (CR/LF — header injection)";
+                    rx.ErrorFa = $"مقدار متغیر «{name}» برای هدر مجاز نیست (نویسه‌ی کنترلی — Header Injection)";
+                    rx.ErrorEn = $"value of variable '{name}' is not allowed in a header (control characters — header injection)";
                     return "";
                 }
                 return value;
@@ -134,20 +135,34 @@ public static class VariableResolver
         }
     }
 
-    /// <summary>حذف رازها از متن لاگ — مقادیر username/password/هر متغیر حساس با *** جایگزین می‌شوند</summary>
-    public static string RedactSecrets(string? text, IDictionary<string, string?>? vars)
+    /// <summary>آیا نام متغیر بر اساس قرارداد، حساس است؟ (نام‌های رایج رمز/توکن — تنها مبنا نیست؛ فهرست صریح هم داریم)</summary>
+    public static bool IsSensitiveName(string name) =>
+        name.Equals("password", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("pwd", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("pass", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("token", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("stok", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("ses", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("secret", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("pin", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("key", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// حذف رازها از متن لاگ — مقادیر حساس با *** جایگزین می‌شوند (گزارش بازبینی ۳.۶):
+    ///   • تشخیص حساسیت هم از «نام» متغیر است و هم از فهرست صریح <paramref name="explicitSensitiveNames"/>
+    ///     (پروفایل/مدل داده می‌تواند متغیر حساس را صریحاً اعلام کند — صرفاً به نام اکتفا نمی‌شود).
+    ///   • مقادیر حساس «کوتاه» هم حذف می‌شوند (قبلاً طول کمتر از ۳ نادیده گرفته می‌شد — ایراد گزارش).
+    /// </summary>
+    public static string RedactSecrets(string? text, IDictionary<string, string?>? vars,
+        IEnumerable<string>? explicitSensitiveNames = null)
     {
         if (string.IsNullOrEmpty(text) || vars == null) return text ?? "";
+        var explicitSet = new HashSet<string>(explicitSensitiveNames ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
         string output = text;
         foreach (var kv in vars)
         {
-            bool sensitive = kv.Key.Equals("password", StringComparison.OrdinalIgnoreCase) ||
-                             kv.Key.Contains("pwd", StringComparison.OrdinalIgnoreCase) ||
-                             kv.Key.Contains("pass", StringComparison.OrdinalIgnoreCase) ||
-                             kv.Key.Contains("token", StringComparison.OrdinalIgnoreCase) ||
-                             kv.Key.Contains("stok", StringComparison.OrdinalIgnoreCase) ||
-                             kv.Key.Contains("ses", StringComparison.OrdinalIgnoreCase);
-            if (sensitive && !string.IsNullOrEmpty(kv.Value) && kv.Value!.Length >= 3)
+            bool sensitive = IsSensitiveName(kv.Key) || explicitSet.Contains(kv.Key);
+            if (sensitive && !string.IsNullOrEmpty(kv.Value))
                 output = output.Replace(kv.Value!, "***", StringComparison.Ordinal);
         }
         return output;

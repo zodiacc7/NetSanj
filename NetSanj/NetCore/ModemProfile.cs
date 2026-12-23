@@ -119,6 +119,8 @@ public sealed class AuthSpec
 {
     public string? Method { get; set; }
     public CredentialsSpec? Credentials { get; set; }
+    /// <summary>نام متغیرهایی که صریحاً «حساس» اعلام می‌شوند و باید در لاگ ردکت شوند (گزارش بازبینی ۳.۶ — اختیاری)</summary>
+    public List<string>? SensitiveVars { get; set; }
     public LoginSpec? Login { get; set; }
     public SessionSpec? Session { get; set; }
     public LockoutSpec? Lockout { get; set; }

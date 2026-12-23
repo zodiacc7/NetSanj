@@ -1031,6 +1031,12 @@ public static partial class LocalNet
         if (string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(user) || string.IsNullOrEmpty(pass))
             return (RebootOutcome.NotSent, "آدرس یا اطلاعات ورود مودم تنظیم نشده است");
 
+        // سخت‌سازی سبک مسیر قدیمی (گزارش بازبینی §5.8): میزبان ریبوت باید نشانی خصوصی/محلی باشد؛
+        // سیاست کامل مقصد (پورت/DNS/rebinding) در GuardedModemHttp برای موتور NMP-1 اعمال می‌شود و
+        // موتور قدیمی تا اثبات موتور جدید حفظ می‌شود (بند ۸ گزارش).
+        if (!ModemTargetPolicy.IsAllowedHostString(host, allowLoopback: true))
+            return (RebootOutcome.NotSent, "آدرس مودم مجاز نیست — فقط نشانی خصوصی/محلی؛ فرمان ریبوت ارسال نشد");
+
         string preferredBase = httpsFirst ? $"https://{host}:443" : $"http://{host}:{port}";
         var ctx = await AcquireAsync(host, port, user, pass, timeoutMs, ct, preferredBase);
         if (ctx == null)
