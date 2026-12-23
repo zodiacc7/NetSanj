@@ -321,6 +321,7 @@ public sealed class ModemStats
     public string Uptime { get; set; } = "";
     public int ConnectedDevices { get; set; } = -1;
     public string Uplink { get; set; } = "";        // LTE / 4G / 5G / Cable
+    public string Vendor { get; set; } = "";        // برند شناسایی‌شده (Huawei/ZTE/…) — برای انتخاب پروفایل در حالت تشخیص خودکار
     public string WanIp { get; set; } = "";
     public string Dns { get; set; } = "";
     public string Note { get; set; } = "";

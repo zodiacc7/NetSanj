@@ -9,10 +9,11 @@ using System.Text.RegularExpressions;
 namespace NetSanj;
 
 // ───────────────────────────── استاندارد NMP-1: فروشگاه پروفایل‌های مودم ─────────────────────────────
-// پروفایل‌ها از دو جا خوانده می‌شوند: نسخه‌ی داخلی کنار برنامه (modems/) و پوشه‌ی کاربر
-// (%AppData%\NetSanj\modems\) که با «دریافت از گیتهاب» پر می‌شود و بر نسخه‌ی داخلی مقدم است.
-// دریافت از پوشه‌ی رسمی گیتهاب: profiles/modems/ در مخزن — با بررسی sha256 و اعتبارسنجی معنایی
-// پیش از ذخیره. هیچ متدی استثنا پرتاب نمی‌کند؛ در بدترین حالت پروفایل‌های داخلی پا برجا می‌مانند.
+// طبق درخواست کاربر (۲.۰.۰.pre.2): هیچ پروفایلی داخل برنامه نیست — پروفایل‌ها فقط در پوشه‌ی کاربر
+// (%AppData%\NetSanj\modems\) نگهداری می‌شوند. فهرست مودم‌ها فقط (index.json) از گیتهاب گرفته می‌شود و
+// در هر لحظه «فقط همان یک پروفایلی که لازم است» دانلود می‌شود: در حالت تشخیص خودکار، پروفایلِ مودمِ
+// شناسایی‌شده؛ در انتخاب دستی، فقط پروفایلِ انتخاب‌شده. دریافت با بررسی sha256 و اعتبارسنجی معنایی
+// پیش از ذخیره‌ی اتمیک انجام می‌شود. هیچ متدی استثنا پرتاب نمی‌کند.
 
 public sealed class ProfileLoadError
 {
@@ -31,13 +32,19 @@ public sealed class ProfileUpdateResult
     public List<string> FailedFiles { get; set; } = new();
 }
 
-/// <summary>یک مدخل فهرست رسمی index.json</summary>
+/// <summary>یک مدخل فهرست رسمی index.json — برچسب‌های دوزبانه اختیاری‌اند (برای نمایش فهرست بدون دانلود پروفایل‌ها)</summary>
 public sealed class ProfileIndexEntry
 {
     public string Id { get; set; } = "";
     public string File { get; set; } = "";
     public string ProfileVersion { get; set; } = "";
     public string Sha256 { get; set; } = "";
+    public string LabelFa { get; set; } = "";
+    public string LabelEn { get; set; } = "";
+    /// <summary>برچسب مناسب زبان جاری؛ اگر برچسبی در فهرست نبود، شناسه برگردانده می‌شود</summary>
+    public string Label(bool fa) => fa
+        ? (LabelFa.Length > 0 ? LabelFa : LabelEn.Length > 0 ? LabelEn : Id)
+        : (LabelEn.Length > 0 ? LabelEn : LabelFa.Length > 0 ? LabelFa : Id);
 }
 
 public static class ModemProfileStore
@@ -46,11 +53,8 @@ public static class ModemProfileStore
     public const string GitHubBase = "https://raw.githubusercontent.com/zodiacc7/NetSanj/main/profiles/modems/";
     public static string IndexUrl => GitHubBase + "index.json";
 
-    /// <summary>پوشه‌ی کاربر — پروفایل‌های دریافت‌شده اینجا ذخیره می‌شوند (قابل باز کردن با یک دکمه)</summary>
+    /// <summary>پوشه‌ی کاربر — تنها جای نگهداری پروفایل‌ها؛ با تشخیص خودکار/انتخاب دستی از گیتهاب پر می‌شود</summary>
     public static string UserDir => Path.Combine(SettingsStore.Dir, "modems");
-
-    /// <summary>پوشه‌ی نسخه‌ی داخلی — کنار فایل اجرایی برنامه (در csproj کپی می‌شود)</summary>
-    public static string BuiltInDir => Path.Combine(AppContext.BaseDirectory, "modems");
 
     private static readonly object _lock = new();
     private static List<ModemProfile> _profiles = new();
@@ -78,7 +82,7 @@ public static class ModemProfileStore
             return _profiles.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>بارگذاری دوباره — اول داخلی، بعد پوشه‌ی کاربر (هم‌شناسه → کاربر مقدم).
+    /// <summary>بارگذاری دوباره — فقط پوشه‌ی کاربر (هیچ پروفایلی داخل برنامه نیست — درخواست کاربر).
     /// فایل نامعتبر رد و در LoadErrors گزارش می‌شود؛ هرگز استثنا پرتاب نمی‌کند.</summary>
     public static void Reload()
     {
@@ -86,7 +90,6 @@ public static class ModemProfileStore
         var errors = new List<ProfileLoadError>();
         try
         {
-            LoadDir(BuiltInDir, profiles, errors);
             LoadDir(UserDir, profiles, errors);
         }
         catch (Exception ex)
@@ -261,7 +264,20 @@ public static class ModemProfileStore
                             Fail($"نام فایل «{file}» در فهرست تکراری است — کل فهرست رد شد", $"duplicate file name '{file}' in the index — whole index rejected");
                             ok = false; break;
                         }
-                        list.Add(new ProfileIndexEntry { Id = id, File = file, ProfileVersion = ver, Sha256 = sha.ToLowerInvariant() });
+                        // برچسب‌های دوزبانه‌ی اختیاری (برای نمایش فهرست مودم‌ها بدون دانلود پروفایل‌ها)
+                        string labelFa = item.TryGetProperty("labelFa", out var lf) && lf.ValueKind == JsonValueKind.String ? lf.GetString() ?? "" : "";
+                        string labelEn = item.TryGetProperty("labelEn", out var le) && le.ValueKind == JsonValueKind.String ? le.GetString() ?? "" : "";
+                        if (labelFa.Length > 100 || labelEn.Length > 100 ||
+                            labelFa.Any(char.IsControl) || labelEn.Any(char.IsControl))
+                        {
+                            Fail($"برچسب مدخل «{id}» در فهرست نامعتبر است", $"invalid label for entry '{id}' in the index");
+                            ok = false; break;
+                        }
+                        list.Add(new ProfileIndexEntry
+                        {
+                            Id = id, File = file, ProfileVersion = ver, Sha256 = sha.ToLowerInvariant(),
+                            LabelFa = labelFa.Trim(), LabelEn = labelEn.Trim()
+                        });
                         if (list.Count > MaxIndexProfiles)
                         {
                             Fail("تعداد پروفایل‌های فهرست بیش از حد مجاز است", "too many profiles in the index");
@@ -295,103 +311,183 @@ public static class ModemProfileStore
         return result;
     }
 
-    /// <summary>دریافت پروفایل‌ها از پوشه‌ی رسمی گیتهاب — با sha256 و اعتبارسنجی پیش از ذخیره‌ی اتمیک.
-    /// هرگز استثنا پرتاب نمی‌کند؛ خطای شبکه یعنی پروفایل‌های فعلی دست‌نخورده می‌مانند.</summary>
-    public static async Task<ProfileUpdateResult> UpdateFromGitHubAsync(AppSettings? settings = null, CancellationToken ct = default, string? baseUrlOverride = null)
+    /// <summary>
+    /// نگاشت «مدل/برند شناسایی‌شده» به شناسه‌ی پروفایل — تابع خالص و قابل تست.
+    /// فقط خانواده‌های مستند همین مخزن؛ ناشناخته = رشته‌ی خالی (هیچ پروفایلی دانلود نمی‌شود).
+    /// </summary>
+    public static string ProfileIdFor(string? model, string? vendor = null)
     {
-        var res = new ProfileUpdateResult();
+        string m = model ?? "";
+        if (m.Contains("EG3013", StringComparison.OrdinalIgnoreCase)) return "mci-lt643";
+        if (m.Contains("HA6400", StringComparison.OrdinalIgnoreCase)) return "mci-ha6400";
+        if (m.Contains("HUAWEI", StringComparison.OrdinalIgnoreCase)) return "huawei-lte";
+        if (m.Contains("ZTE", StringComparison.OrdinalIgnoreCase)) return "zte-lte";
+        string v = vendor ?? "";
+        if (v.Contains("HUAWEI", StringComparison.OrdinalIgnoreCase)) return "huawei-lte";
+        if (v.Contains("ZTE", StringComparison.OrdinalIgnoreCase)) return "zte-lte";
+        return "";
+    }
+
+    /// <summary>
+    /// دریافت «فقط فهرست» مودم‌ها از گیتهاب (index.json) — هیچ پروفایلی دانلود نمی‌شود (درخواست کاربر).
+    /// هرگز استثنا پرتاب نمی‌کند؛ خطای شبکه/ساختار = فهرست محلی قبلی (اگر باشد) دست‌نخورده می‌ماند.
+    /// </summary>
+    public static async Task<(List<ProfileIndexEntry>? entries, string errorFa, string errorEn)> FetchIndexAsync(
+        AppSettings? settings = null, CancellationToken ct = default, string? baseUrlOverride = null)
+    {
         string baseUrl = string.IsNullOrWhiteSpace(baseUrlOverride) ? GitHubBase : baseUrlOverride!;
-        string indexUrl = baseUrl + "index.json";
         try
         {
             using var http = NewGitHubClient(settings);
             string indexJson;
             try
             {
-                indexJson = await http.GetStringAsync(indexUrl, ct);
+                indexJson = await http.GetStringAsync(baseUrl + "index.json", ct);
             }
             catch (Exception ex)
             {
-                res.Ok = false;
-                res.MessageFa = $"دریافت فهرست از گیتهاب ممکن نشد ({Short(ex)}) — پروفایل‌های فعلی دست‌نخورده ماندند";
-                res.MessageEn = $"Could not fetch the index from GitHub ({Short(ex)}) — existing profiles were kept unchanged";
-                return res;
+                return (null,
+                    $"دریافت فهرست مودم‌ها از گیتهاب ممکن نشد ({Short(ex)})",
+                    $"Could not fetch the modem list from GitHub ({Short(ex)})");
             }
-            var entries = TryParseIndex(indexJson, out string idxErrFa, out string idxErrEn);
+            var entries = TryParseIndex(indexJson, out string errFa, out string errEn);
             if (entries == null || entries.Count == 0)
+                return (null,
+                    errFa.Length > 0 ? errFa : "فهرست مودم‌های گیتهاب معتبر نبود",
+                    errEn.Length > 0 ? errEn : "The GitHub modem list was invalid");
+            return (entries, "", "");
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            return (null, $"خطای غیرمنتظره در دریافت فهرست: {Short(ex)}", $"Unexpected index fetch error: {Short(ex)}");
+        }
+    }
+
+    /// <summary>
+    /// دانلود «فقط یک پروفایل» از روی مدخل فهرست — با sha256 و اعتبارسنجی معنایی و ذخیره‌ی اتمیک.
+    /// هرگز استثنا پرتاب نمی‌کند؛ خطا یعنی پروفایل‌های فعلی دست‌نخورده می‌مانند.
+    /// </summary>
+    public static async Task<ProfileUpdateResult> DownloadProfileAsync(ProfileIndexEntry entry,
+        AppSettings? settings = null, CancellationToken ct = default, string? baseUrlOverride = null)
+    {
+        var res = new ProfileUpdateResult();
+        string baseUrl = string.IsNullOrWhiteSpace(baseUrlOverride) ? GitHubBase : baseUrlOverride!;
+        try
+        {
+            if (entry == null || entry.Id.Length == 0 || entry.File.Length == 0)
             {
                 res.Ok = false;
-                res.MessageFa = (idxErrFa.Length > 0 ? idxErrFa : "فهرست پروفایل‌های گیتهاب معتبر نبود") +
-                                " — پروفایل‌های فعلی دست‌نخورده ماندند";
-                res.MessageEn = (idxErrEn.Length > 0 ? idxErrEn : "The GitHub profile index was invalid") +
-                                " — existing profiles were kept unchanged";
+                res.MessageFa = "مدخل پروفایل نامعتبر است — چیزی دانلود نشد";
+                res.MessageEn = "Invalid profile entry — nothing was downloaded";
                 return res;
             }
-
             Directory.CreateDirectory(UserDir);
-            var currentVersions = Profiles.ToDictionary(p => p.Id ?? "", p => p.ProfileVersion, StringComparer.OrdinalIgnoreCase);
-            var toFetch = ProfilesToUpdate(entries, id => currentVersions.TryGetValue(id, out var v) ? v : null);
-
-            foreach (var e in toFetch)
+            using var http = NewGitHubClient(settings);
+            byte[] bytes = await http.GetByteArrayAsync(baseUrl + entry.File, ct);
+            if (bytes.Length == 0 || bytes.Length > MaxProfileBytes)
             {
-                ct.ThrowIfCancellationRequested();
-                try
-                {
-                    byte[] bytes = await http.GetByteArrayAsync(baseUrl + e.File, ct);
-                    if (bytes.Length == 0 || bytes.Length > MaxProfileBytes)
-                    {
-                        res.FailedFiles.Add(e.File);
-                        continue;
-                    }
-                    string sha = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-                    if (!string.Equals(sha, e.Sha256, StringComparison.OrdinalIgnoreCase))
-                    {
-                        res.FailedFiles.Add(e.File); // سلامت فایل تأیید نشد — ذخیره نمی‌شود
-                        continue;
-                    }
-                    string text = Encoding.UTF8.GetString(bytes);
-                    var p = ModemProfileJson.Parse(text);
-                    var problems = p == null ? null : ModemProfileValidator.Validate(p);
-                    if (p == null || problems == null || ModemProfileValidator.HasErrors(problems))
-                    {
-                        res.FailedFiles.Add(e.File); // اعتبارسنجی معنایی رد شد — ذخیره نمی‌شود
-                        continue;
-                    }
-                    string dest = Path.Combine(UserDir, e.File);
-                    bool existed = File.Exists(dest);
-                    string tmp = dest + ".tmp";
-                    File.WriteAllBytes(tmp, bytes);
-                    File.Move(tmp, dest, overwrite: true); // ذخیره‌ی اتمیک
-                    if (existed) res.Updated++; else res.Added++;
-                }
-                catch (OperationCanceledException) { throw; }
-                catch { res.FailedFiles.Add(e.File); }
+                res.Ok = false;
+                res.FailedFiles.Add(entry.File);
+                res.MessageFa = $"فایل «{entry.File}» خالی یا بیش از حد بزرگ بود — ذخیره نشد";
+                res.MessageEn = $"File '{entry.File}' was empty or too large — not saved";
+                return res;
             }
-
+            string sha = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+            if (!string.Equals(sha, entry.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                res.Ok = false;
+                res.FailedFiles.Add(entry.File);
+                res.MessageFa = $"سلامت فایل «{entry.File}» تأیید نشد (sha256) — ذخیره نشد";
+                res.MessageEn = $"File '{entry.File}' failed the sha256 check — not saved";
+                return res;
+            }
+            string text = Encoding.UTF8.GetString(bytes);
+            var prof = ModemProfileJson.Parse(text);
+            var problems = prof == null ? null : ModemProfileValidator.Validate(prof);
+            if (prof == null || problems == null || ModemProfileValidator.HasErrors(problems) ||
+                !string.Equals(prof.Id, entry.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                res.Ok = false;
+                res.FailedFiles.Add(entry.File);
+                res.MessageFa = $"پروفایل «{entry.Id}» اعتبارسنجی معنایی را رد کرد — ذخیره نشد";
+                res.MessageEn = $"Profile '{entry.Id}' failed semantic validation — not saved";
+                return res;
+            }
+            string dest = Path.Combine(UserDir, entry.File);
+            bool existed = File.Exists(dest);
+            string tmp = dest + ".tmp";
+            File.WriteAllBytes(tmp, bytes);
+            File.Move(tmp, dest, overwrite: true); // ذخیره‌ی اتمیک
             Reload();
-            res.Ok = res.FailedFiles.Count == 0;
-            res.MessageFa = res.FailedFiles.Count == 0
-                ? $"پروفایل‌ها از گیتهاب به‌روز شد — {res.Added} جدید، {res.Updated} به‌روزرسانی‌شده (از {entries.Count} پروفایل در فهرست)"
-                : $"به‌روزرسانی ناقص بود — {res.Added} جدید، {res.Updated} به‌روز، {res.FailedFiles.Count} فایل نامعتبر رد شد";
-            res.MessageEn = res.FailedFiles.Count == 0
-                ? $"Profiles updated from GitHub — {res.Added} new, {res.Updated} updated (of {entries.Count} in the index)"
-                : $"Update was partial — {res.Added} new, {res.Updated} updated, {res.FailedFiles.Count} invalid file(s) rejected";
+            res.Ok = true;
+            if (existed) res.Updated++; else res.Added++;
+            res.MessageFa = existed
+                ? $"پروفایل «{prof.LabelText(true)}» به‌روز شد (فقط همین یک پروفایل)"
+                : $"پروفایل «{prof.LabelText(true)}» دانلود شد (فقط همین یک پروفایل)";
+            res.MessageEn = existed
+                ? $"Profile '{prof.LabelText(false)}' was updated (only this one)"
+                : $"Profile '{prof.LabelText(false)}' was downloaded (only this one)";
             return res;
         }
         catch (OperationCanceledException)
         {
             res.Ok = false;
-            res.MessageFa = "به‌روزرسانی لغو شد";
-            res.MessageEn = "Update was cancelled";
+            res.MessageFa = "دریافت پروفایل لغو شد";
+            res.MessageEn = "Profile download was cancelled";
             return res;
         }
         catch (Exception ex)
         {
             res.Ok = false;
-            res.MessageFa = $"خطای غیرمنتظره در به‌روزرسانی: {Short(ex)} — پروفایل‌های فعلی دست‌نخورده ماندند";
-            res.MessageEn = $"Unexpected update error: {Short(ex)} — existing profiles were kept unchanged";
+            res.FailedFiles.Add(entry.File);
+            res.MessageFa = $"خطا در دریافت پروفایل: {Short(ex)} — پروفایل‌های فعلی دست‌نخورده ماندند";
+            res.MessageEn = $"Profile download error: {Short(ex)} — existing profiles were kept unchanged";
             return res;
         }
+    }
+
+    /// <summary>
+    /// اطمینان از موجود بودن «همان یک پروفایل» با شناسه‌ی داده‌شده (تشخیص خودکار یا انتخاب دستی):
+    /// اگر از قبل هست کاری نمی‌کند؛ وگرنه فهرست را می‌گیرد و فقط همان را دانلود می‌کند.
+    /// هرگز استثنا پرتاب نمی‌کند.
+    /// </summary>
+    public static async Task<ProfileUpdateResult> EnsureProfileAsync(string id,
+        AppSettings? settings = null, CancellationToken ct = default, string? baseUrlOverride = null)
+    {
+        var res = new ProfileUpdateResult();
+        string want = (id ?? "").Trim();
+        if (want.Length == 0)
+        {
+            res.Ok = false;
+            res.MessageFa = "شناسه‌ی پروفایل تعیین نشده است";
+            res.MessageEn = "No profile id was given";
+            return res;
+        }
+        if (Get(want) != null)
+        {
+            res.Ok = true;
+            res.MessageFa = $"پروفایل «{Get(want)!.LabelText(true)}» از قبل موجود است — دانلود لازم نیست";
+            res.MessageEn = $"Profile '{Get(want)!.LabelText(false)}' is already present — no download needed";
+            return res;
+        }
+        var (entries, errFa, errEn) = await FetchIndexAsync(settings, ct, baseUrlOverride);
+        if (entries == null)
+        {
+            res.Ok = false;
+            res.MessageFa = errFa;
+            res.MessageEn = errEn;
+            return res;
+        }
+        var entry = entries.FirstOrDefault(e => string.Equals(e.Id, want, StringComparison.OrdinalIgnoreCase));
+        if (entry == null)
+        {
+            res.Ok = false;
+            res.MessageFa = $"پروفایل «{want}» در فهرست گیتهاب نیست — دانلود نشد";
+            res.MessageEn = $"Profile '{want}' is not in the GitHub list — nothing was downloaded";
+            return res;
+        }
+        return await DownloadProfileAsync(entry, settings, ct, baseUrlOverride);
     }
 
     /// <summary>کلاینت گیتهاب — مهلت ۱۲ ثانیه؛ فقط اگر کاربر پروکسی HTTP فعال کرده باشد از آن می‌رود

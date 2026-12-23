@@ -154,10 +154,13 @@ internal static class Program
         await Test("Resolver: حذف راز کوتاه، فهرست صریح حساس و نویسه‌ی کنترلی هدر (۳.۶)", ResolverRedactionAndControlChars);
         await Test("Validator: پورت خارج از فهرست مجاز، بازتعریف استخراج و نام رزرو (۳.۷)", ValidatorPortAndExtractRules);
         await Test("Store: شناسه/فایل تکراری در فهرست رد و نسخه‌ی ناشناخته با پیام روشن (۳.۸)", StoreIndexDuplicatesAndVersionMessage);
-        await Test("Store: بارگذاری + تقدم پوشه‌ی کاربر + گزارش فایل خراب", StoreReloadAndUserOverride);
-        await Test("Store: پارس فهرست و انتخاب پروفایل‌های نیازمند به‌روزرسانی", StoreIndexParseAndDiff);
+        await Test("Store: فقط پوشه‌ی کاربر بارگذاری می‌شود — هیچ پروفایلی داخل برنامه نیست (بند ۱)", StoreReloadAndUserOverride);
+        await Test("Store: پارس فهرست (با برچسب دوزبانه) و انتخاب پروفایل‌های نیازمند به‌روزرسانی", StoreIndexParseAndDiff);
         await Test("Store: نگاشت نوع‌های قدیمی به شناسه‌ی پروفایل", StoreLegacyTypeNormalization);
-        await Test("Store: به‌روزرسانی از سرور محلی — ذخیره‌ی سالم و رد فایل خراب", StoreUpdateFromLocalServer);
+        await Test("Store: نگاشت مدل/برند شناسایی‌شده به شناسه‌ی پروفایل — تابع خالص (بند ۱)", StoreProfileIdForModelAndVendor);
+        await Test("Store: دریافت «فقط فهرست» از سرور محلی — هیچ پروفایلی دانلود نمی‌شود (بند ۳)", StoreFetchIndexDownloadsNothing);
+        await Test("Store: دانلود تکی — سالم ذخیره، bad-sha/bad-content رد (بند ۲)", StoreDownloadSingleProfileRules);
+        await Test("Store: EnsureProfile فقط همان یک پروفایل را دانلود می‌کند (بند ۱ و ۲)", StoreEnsureDownloadsOnlyThatOne);
         await Test("Store: مقصد در دسترس نیست → پیام روشن، بدون استثنا", StoreUpdateUnreachableGraceful);
 
         Console.WriteLine("──────────────────────────────────────────────");
@@ -2963,8 +2966,8 @@ internal static class Program
 
             ModemProfileStore.Reload();
             var got = ModemProfileStore.Get("mci-lt643");
-            Assert(got != null && got.Label!.Fa == "LT643 سفارشی کاربر", "user-dir profile must override built-in by id");
-            Assert(ModemProfileStore.Profiles.Count >= 6, "built-ins must still load alongside user dir; got " + ModemProfileStore.Profiles.Count);
+            Assert(got != null && got.Label!.Fa == "LT643 سفارشی کاربر", "user-dir profile must load");
+            Assert(ModemProfileStore.Profiles.Count == 1, "ONLY user-dir profiles load — nothing is bundled in the app (req 1); got " + ModemProfileStore.Profiles.Count);
             Assert(ModemProfileStore.LoadErrors.Any(e => e.File == "broken.json"), "broken user file must be reported in LoadErrors");
             Assert(!ModemProfileStore.LoadErrors.Any(e => e.File == "index.json"), "index.json must not be treated as a profile");
         }
@@ -2984,6 +2987,14 @@ internal static class Program
             "{\"id\":\"b-two\",\"file\":\"B.json\",\"profileVersion\":\"2.1.0\",\"sha256\":\"" + new string('b', 64) + "\"}]}";
         var entries = ModemProfileStore.ParseIndex(good);
         Assert(entries != null && entries.Count == 2 && entries[1].ProfileVersion == "2.1.0", "valid index must parse");
+        // برچسب‌های دوزبانه‌ی اختیاری (بند ۳: فهرست مودم‌ها بدون دانلود پروفایل‌ها نمایش داده می‌شود)
+        string labeled = "{\"format\":\"netsanj.modem-profile-index\",\"formatVersion\":1,\"profiles\":[" +
+            "{\"id\":\"a-one\",\"file\":\"A.json\",\"profileVersion\":\"1.0.0\",\"sha256\":\"" + new string('a', 64) + "\"," +
+            "\"labelFa\":\"مودم یک\",\"labelEn\":\"Modem One\"}]}";
+        var lentries = ModemProfileStore.ParseIndex(labeled);
+        Assert(lentries != null && lentries.Count == 1, "labeled index must parse");
+        Assert(lentries![0].LabelFa == "مودم یک" && lentries[0].LabelEn == "Modem One", "labels must be read from the index");
+        Assert(lentries[0].Label(true) == "مودم یک" && lentries[0].Label(false) == "Modem One", "Label() must pick the right language");
         Assert(ModemProfileStore.ParseIndex("{\"format\":\"other\"}") == null, "wrong format must return null");
         Assert(ModemProfileStore.ParseIndex("{\"format\":\"netsanj.modem-profile-index\",\"formatVersion\":2,\"profiles\":[]}") == null, "unknown index formatVersion must return null");
         string badSha = "{\"format\":\"netsanj.modem-profile-index\",\"formatVersion\":1,\"profiles\":[" +
@@ -3010,45 +3021,53 @@ internal static class Program
         return Task.CompletedTask;
     }
 
-    private static async Task StoreUpdateFromLocalServer()
+    /// <summary>سرور محلی با چند پروفایل شاخص‌دار — مشترک تست‌های فروشگاه</summary>
+    private static (Dictionary<string, byte[]> files, string indexJson, string goodJson) BuildLocalProfileServerContent()
     {
+        string goodJson =
+            "{\"format\":\"netsanj.modem-profile\",\"formatVersion\":1,\"id\":\"test-modem-x\",\"profileVersion\":\"1.0.0\"," +
+            "\"label\":{\"fa\":\"مودم تست\",\"en\":\"Test modem\"},\"technology\":\"other\"," +
+            "\"connection\":{\"transport\":\"http\",\"style\":\"html-scrape\",\"defaultHosts\":[\"192.168.1.1\"],\"defaultPort\":80}," +
+            "\"auth\":{\"method\":\"none\"}," +
+            "\"capabilities\":{\"signal\":false,\"usage\":false,\"devices\":false,\"wan\":false,\"uptime\":false,\"reboot\":false}," +
+            "\"commands\":{}}";
+        byte[] goodBytes = Encoding.UTF8.GetBytes(goodJson);
+        using var sha = System.Security.Cryptography.SHA256.Create();
+        string goodSha = Convert.ToHexString(sha.ComputeHash(goodBytes)).ToLowerInvariant();
+        string indexJson = "{\"format\":\"netsanj.modem-profile-index\",\"formatVersion\":1,\"profiles\":[" +
+            "{\"id\":\"test-modem-x\",\"file\":\"GoodProfile.json\",\"profileVersion\":\"1.0.0\",\"sha256\":\"" + goodSha + "\"," +
+            "\"labelFa\":\"مودم تست\",\"labelEn\":\"Test modem\"}," +
+            "{\"id\":\"test-badsha\",\"file\":\"BadSha.json\",\"profileVersion\":\"1.0.0\",\"sha256\":\"" + new string('0', 64) + "\"}," +
+            "{\"id\":\"test-badcontent\",\"file\":\"BadContent.json\",\"profileVersion\":\"1.0.0\",\"sha256\":\"" +
+            Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes("{ not a profile "))).ToLowerInvariant() + "\"}]}";
+        var files = new Dictionary<string, byte[]>
+        {
+            ["index.json"] = Encoding.UTF8.GetBytes(indexJson),
+            ["GoodProfile.json"] = goodBytes,
+            ["BadSha.json"] = Encoding.UTF8.GetBytes("{}"),
+            ["BadContent.json"] = Encoding.UTF8.GetBytes("{ not a profile ")
+        };
+        return (files, indexJson, goodJson);
+    }
+
+    private static async Task StoreFetchIndexDownloadsNothing()
+    {
+        // بند ۳: برنامه فقط «فهرست» مودم‌ها را می‌گیرد — هیچ پروفایلی دانلود نمی‌شود
         string dir = Path.Combine(Path.GetTempPath(), "netsanj-test-" + Guid.NewGuid().ToString("N"));
         Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", dir);
         try
         {
-            string profileJson =
-                "{\"format\":\"netsanj.modem-profile\",\"formatVersion\":1,\"id\":\"test-modem-x\",\"profileVersion\":\"1.0.0\"," +
-                "\"label\":{\"fa\":\"مودم تست\",\"en\":\"Test modem\"},\"technology\":\"other\"," +
-                "\"connection\":{\"transport\":\"http\",\"style\":\"html-scrape\",\"defaultHosts\":[\"192.168.1.1\"],\"defaultPort\":80}," +
-                "\"auth\":{\"method\":\"none\"}," +
-                "\"capabilities\":{\"signal\":false,\"usage\":false,\"devices\":false,\"wan\":false,\"uptime\":false,\"reboot\":false}," +
-                "\"commands\":{}}";
-            byte[] goodBytes = Encoding.UTF8.GetBytes(profileJson);
-            using var sha = System.Security.Cryptography.SHA256.Create();
-            string goodSha = Convert.ToHexString(sha.ComputeHash(goodBytes)).ToLowerInvariant();
-            string indexJson = "{\"format\":\"netsanj.modem-profile-index\",\"formatVersion\":1,\"profiles\":[" +
-                "{\"id\":\"test-modem-x\",\"file\":\"GoodProfile.json\",\"profileVersion\":\"1.0.0\",\"sha256\":\"" + goodSha + "\"}," +
-                "{\"id\":\"test-badsha\",\"file\":\"BadSha.json\",\"profileVersion\":\"1.0.0\",\"sha256\":\"" + new string('0', 64) + "\"}," +
-                "{\"id\":\"test-badcontent\",\"file\":\"BadContent.json\",\"profileVersion\":\"1.0.0\",\"sha256\":\"" +
-                Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes("{ not a profile "))).ToLowerInvariant() + "\"}]}";
-            var files = new Dictionary<string, byte[]>
-            {
-                ["index.json"] = Encoding.UTF8.GetBytes(indexJson),
-                ["GoodProfile.json"] = goodBytes,
-                ["BadSha.json"] = Encoding.UTF8.GetBytes("{}"),
-                ["BadContent.json"] = Encoding.UTF8.GetBytes("{ not a profile ")
-            };
+            var (files, _, _) = BuildLocalProfileServerContent();
             await using var srv = new ProfileWebServer(files);
-
             ModemProfileStore.Reload();
-            var res = await ModemProfileStore.UpdateFromGitHubAsync(null, CancellationToken.None, $"http://127.0.0.1:{srv.Port}/");
-            Assert(res.Ok == false, "partial failure must not report full success");
-            Assert(res.Added == 1, "exactly one valid profile must be added; got " + res.Added);
-            Assert(res.FailedFiles.Contains("BadSha.json") && res.FailedFiles.Contains("BadContent.json"),
-                "bad sha and bad content must both be rejected: " + string.Join(",", res.FailedFiles));
-            Assert(File.Exists(Path.Combine(dir, "modems", "GoodProfile.json")), "valid profile must be saved atomically in user dir");
-            Assert(!File.Exists(Path.Combine(dir, "modems", "BadSha.json")), "bad-sha file must never be saved");
-            Assert(ModemProfileStore.Get("test-modem-x") != null, "saved profile must be loaded into the store after update");
+            Assert(ModemProfileStore.Profiles.Count == 0, "fresh user dir must have zero profiles (nothing bundled)");
+            var (entries, errFa, errEn) = await ModemProfileStore.FetchIndexAsync(null, CancellationToken.None, $"http://127.0.0.1:{srv.Port}/");
+            Assert(entries != null && entries.Count == 3, "index must fetch with 3 entries: " + errFa);
+            Assert(entries![0].LabelFa == "مودم تست" && entries[0].LabelEn == "Test modem", "labels must come from the index");
+            Assert(ModemProfileStore.Profiles.Count == 0, "fetching the LIST must not download any profile; got " + ModemProfileStore.Profiles.Count);
+            Assert(!Directory.Exists(Path.Combine(dir, "modems")) || Directory.GetFiles(Path.Combine(dir, "modems")).Length == 0,
+                "no profile file may be written by an index fetch");
+            Assert(errFa.Length == 0 && errEn.Length == 0, "no error expected");
         }
         finally
         {
@@ -3058,6 +3077,88 @@ internal static class Program
         }
     }
 
+    private static async Task StoreDownloadSingleProfileRules()
+    {
+        // بند ۲: دانلود «تکی» — سالم ذخیره می‌شود؛ bad-sha و bad-content رد می‌شوند و چیزی ذخیره نمی‌شود
+        string dir = Path.Combine(Path.GetTempPath(), "netsanj-test-" + Guid.NewGuid().ToString("N"));
+        Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", dir);
+        try
+        {
+            var (files, _, _) = BuildLocalProfileServerContent();
+            await using var srv = new ProfileWebServer(files);
+            string baseUrl = $"http://127.0.0.1:{srv.Port}/";
+            ModemProfileStore.Reload();
+            var (entries, _, _) = await ModemProfileStore.FetchIndexAsync(null, CancellationToken.None, baseUrl);
+            Assert(entries != null && entries.Count == 3, "index must parse");
+
+            var good = await ModemProfileStore.DownloadProfileAsync(entries![0], null, CancellationToken.None, baseUrl);
+            Assert(good.Ok && good.Added == 1, "valid profile must download: " + good.MessageEn);
+            Assert(File.Exists(Path.Combine(dir, "modems", "GoodProfile.json")), "valid profile must be saved atomically");
+            Assert(ModemProfileStore.Get("test-modem-x") != null, "saved profile must load into the store");
+
+            var badSha = await ModemProfileStore.DownloadProfileAsync(entries![1], null, CancellationToken.None, baseUrl);
+            Assert(!badSha.Ok && badSha.FailedFiles.Contains("BadSha.json"), "bad sha must be rejected");
+            Assert(!File.Exists(Path.Combine(dir, "modems", "BadSha.json")), "bad-sha file must never be saved");
+
+            var badContent = await ModemProfileStore.DownloadProfileAsync(entries[2], null, CancellationToken.None, baseUrl);
+            Assert(!badContent.Ok && badContent.FailedFiles.Contains("BadContent.json"), "bad content must be rejected");
+            Assert(!File.Exists(Path.Combine(dir, "modems", "BadContent.json")), "bad-content file must never be saved");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", null);
+            try { Directory.Delete(dir, true); } catch { }
+            ModemProfileStore.Reload();
+        }
+    }
+
+    private static async Task StoreEnsureDownloadsOnlyThatOne()
+    {
+        // بند ۱ و ۲: EnsureProfile فقط «همان یک پروفایل» را می‌گیرد؛ بار دوم دانلودی در کار نیست
+        string dir = Path.Combine(Path.GetTempPath(), "netsanj-test-" + Guid.NewGuid().ToString("N"));
+        Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", dir);
+        try
+        {
+            var (files, _, _) = BuildLocalProfileServerContent();
+            await using var srv = new ProfileWebServer(files);
+            string baseUrl = $"http://127.0.0.1:{srv.Port}/";
+            ModemProfileStore.Reload();
+
+            var res = await ModemProfileStore.EnsureProfileAsync("test-modem-x", null, CancellationToken.None, baseUrl);
+            Assert(res.Ok && res.Added == 1, "ensure must download exactly one profile: " + res.MessageEn);
+            Assert(Directory.GetFiles(Path.Combine(dir, "modems")).Length == 1, "exactly ONE file may exist after ensure");
+            Assert(ModemProfileStore.Profiles.Count == 1, "exactly one profile in the store");
+
+            var again = await ModemProfileStore.EnsureProfileAsync("test-modem-x", null, CancellationToken.None, baseUrl);
+            Assert(again.Ok && again.Added == 0 && again.Updated == 0, "second ensure must not download again: " + again.MessageEn);
+            Assert(again.MessageFa.Contains("از قبل موجود") && again.MessageEn.Contains("already present"), "clear bilingual message expected");
+
+            var missing = await ModemProfileStore.EnsureProfileAsync("no-such-profile", null, CancellationToken.None, baseUrl);
+            Assert(!missing.Ok && missing.MessageFa.Contains("در فهرست گیتهاب نیست"), "unknown id must be reported clearly: " + missing.MessageFa);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("NETSANJ_DATA_DIR", null);
+            try { Directory.Delete(dir, true); } catch { }
+            ModemProfileStore.Reload();
+        }
+    }
+
+    private static Task StoreProfileIdForModelAndVendor()
+    {
+        // بند ۱: نگاشت مدل/برند شناسایی‌شده به شناسه‌ی پروفایل — فقط خانواده‌های مستند
+        Assert(ModemProfileStore.ProfileIdFor("EG3013TW") == "mci-lt643", "EG3013 → mci-lt643");
+        Assert(ModemProfileStore.ProfileIdFor("HA6400") == "mci-ha6400", "HA6400 → mci-ha6400");
+        Assert(ModemProfileStore.ProfileIdFor("B315s-22 HUAWEI") == "huawei-lte", "Huawei model → huawei-lte");
+        Assert(ModemProfileStore.ProfileIdFor("MF283U ZTE") == "zte-lte", "ZTE model → zte-lte");
+        Assert(ModemProfileStore.ProfileIdFor("", "Huawei") == "huawei-lte", "vendor Huawei → huawei-lte");
+        Assert(ModemProfileStore.ProfileIdFor("", "ZTE") == "zte-lte", "vendor ZTE → zte-lte");
+        Assert(ModemProfileStore.ProfileIdFor("XYZ999") == "", "unknown model → nothing is downloaded");
+        Assert(ModemProfileStore.ProfileIdFor(null, null) == "", "null → nothing");
+        Assert(ModemProfileStore.ProfileIdFor("") == "", "empty → nothing");
+        return Task.CompletedTask;
+    }
+
     private static async Task StoreUpdateUnreachableGraceful()
     {
         string dir = Path.Combine(Path.GetTempPath(), "netsanj-test-" + Guid.NewGuid().ToString("N"));
@@ -3065,10 +3166,10 @@ internal static class Program
         try
         {
             // پورت بسته روی loopback — اتصال فوراً رد می‌شود؛ نباید استثنا پرتاب شود
-            var res = await ModemProfileStore.UpdateFromGitHubAsync(null, CancellationToken.None, "http://127.0.0.1:1/");
-            Assert(!res.Ok, "unreachable source must report failure");
-            Assert(res.MessageFa.Contains("دست‌نخورده"), "fa message must say profiles were kept: " + res.MessageFa);
-            Assert(res.MessageEn.Length > 0 && res.MessageFa.Length > 0, "both languages must have a message");
+            var (entries, errFa, errEn) = await ModemProfileStore.FetchIndexAsync(null, CancellationToken.None, "http://127.0.0.1:1/");
+            Assert(entries == null, "unreachable source must report failure");
+            Assert(errFa.Length > 0 && errEn.Length > 0, "both languages must have a message");
+            Assert(ModemProfileStore.Profiles.Count == 0, "nothing may be loaded after a failed index fetch");
         }
         finally
         {

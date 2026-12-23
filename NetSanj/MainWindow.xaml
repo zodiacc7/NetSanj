@@ -398,6 +398,24 @@
                                 </Border>
                             </Grid>
 
+                            <!-- ریبوت دستی مودم — با تأیید و ثبت در گزارش (بند ۵) -->
+                            <Border x:Name="ManualRebootBox" Background="#16202D" CornerRadius="9" Padding="12" Margin="0,12,0,0"
+                                    BorderBrush="#3A2E15" BorderThickness="1">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Margin="0,0,10,0">
+                                        <TextBlock x:Name="LblManualReboot" Text="ریبوت دستی مودم" Style="{StaticResource H2}"/>
+                                        <TextBlock x:Name="ManualRebootHint" Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                                   FontSize="11.5" Text="فقط ریبوت نرم؛ با تأیید شما انجام و در گزارش/تاریخچه ثبت می‌شود."/>
+                                    </StackPanel>
+                                    <Button x:Name="BtnManualReboot" Grid.Column="1" Style="{StaticResource DangerButton}"
+                                            Click="BtnManualReboot_Click" Content="ریبوت دستی مودم" VerticalAlignment="Center"/>
+                                </Grid>
+                            </Border>
+
                             <!-- کیفیت سیگنال مودم / وای‌فای -->
                             <Border Background="{StaticResource Card2Brush}" CornerRadius="9" Padding="12" Margin="0,12,0,0">
                                 <StackPanel>
@@ -461,8 +479,15 @@
                                     </Grid>
                                     <Canvas x:Name="SignalTrendCanvas" Height="46" Margin="0,4,0,0" ClipToBounds="True"/>
 
-                                    <TextBlock x:Name="ModemInfoText" Style="{StaticResource Muted}" Margin="0,8,0,0"
-                                               TextWrapping="Wrap" FontSize="11.5" Text=""/>
+                                    <!-- سایر اطلاعات مودم — جدول شکیل (بند ۸) -->
+                                    <Border x:Name="ModemInfoCard" Background="#10151C" CornerRadius="8" Padding="10,8" Margin="0,10,0,0"
+                                            BorderBrush="{StaticResource LineBrush}" BorderThickness="1" Visibility="Collapsed">
+                                        <StackPanel>
+                                            <TextBlock x:Name="LblModemInfo" Text="سایر اطلاعات مودم" Style="{StaticResource Muted}"
+                                                       FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                            <StackPanel x:Name="ModemInfoRows"/>
+                                        </StackPanel>
+                                    </Border>
                                 </StackPanel>
                             </Border>
 
@@ -724,8 +749,6 @@
                             <TextBlock x:Name="ModemTypeHint" Style="{StaticResource Muted}" Margin="0,6,0,0" TextWrapping="Wrap"
                                        Text="با فعال بودن پایش مودم و انتخاب نوع مودم، تب «مودم و خانه» نمایش داده می‌شود و سایر تنظیمات مودم زیرمجموعه‌ی همین بخش‌اند."/>
                             <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-                                <Button x:Name="BtnProfilesUpdate" Style="{StaticResource PillButton}" Padding="12,4" Margin="0,0,8,0"
-                                        Click="BtnProfilesUpdate_Click" Content="دریافت پروفایل‌ها از گیتهاب"/>
                                 <Button x:Name="BtnProfilesOpen" Style="{StaticResource GhostButton}" Padding="12,4"
                                         Click="BtnProfilesOpen_Click" Content="پوشه‌ی پروفایل‌ها"/>
                             </StackPanel>
@@ -768,13 +791,14 @@
                                     <TextBox x:Name="ModemPassBox" Text=""/>
                                 </StackPanel>
                             </Grid>
-                            <StackPanel Margin="0,10,0,0">
+                            <StackPanel x:Name="SignalPathPanel" Margin="0,10,0,0">
                                 <TextBlock x:Name="LblSignalPath" Text="مسیر API وضعیت سیگنال (اختیاری)" Style="{StaticResource Muted}" Margin="0,0,0,6" TextWrapping="Wrap"/>
                                 <TextBox x:Name="SignalPathBox" Text=""/>
                                 <TextBlock x:Name="SignalPathHint" Style="{StaticResource Muted}" Margin="0,6,0,0" TextWrapping="Wrap"
                                            Text="اگر مودم API دارد (مثلاً /api/device/signal در Huawei)، مسیر را این‌جا بدهید تا RSRP/RSRQ/SINR دقیق خوانده شود."/>
                             </StackPanel>
 
+                            <StackPanel x:Name="AutoRebootPanel">
                             <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,16,0,14"/>
 
                                 <TextBlock x:Name="LblAutoRebootSection" Text="ریبوت خودکار مودم MCI" Style="{StaticResource H2}"/>
@@ -800,6 +824,7 @@
                                 <TextBlock x:Name="LblAutoRebootStatusTitle" Style="{StaticResource Muted}" FontWeight="SemiBold" Margin="0,12,0,0" TextWrapping="Wrap"
                                            Text="وضعیت ریبوت خودکار"/>
                                 <TextBlock x:Name="AutoRebootStatus" Style="{StaticResource Muted}" Margin="0,4,0,0" TextWrapping="Wrap" Text=""/>
+                            </StackPanel>
                             </StackPanel>
 
                             <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,16,0,14"/>
