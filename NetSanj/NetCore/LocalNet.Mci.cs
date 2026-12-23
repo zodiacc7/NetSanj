@@ -39,6 +39,15 @@ public static partial class LocalNet
     public static readonly TimeSpan MciSessionTtl = TimeSpan.FromMinutes(8);
     public static readonly TimeSpan LockoutCooldown = TimeSpan.FromMinutes(5);
 
+    /// <summary>
+    /// سازوکار توکن نشست (X-Stok) در فریم‌ور MCI — گزارش بازبینی ۳.۱:
+    ///   • Required — فریم‌ور endpoint توکن نشست دارد و توکن گرفته شد (خانواده‌ی LT643)؛ POSTها با X-Stok.
+    ///   • None     — فریم‌ور پاسخ داد ولی اصلاً توکن نشست نمی‌دهد (خانواده‌ی HA6400 — خودِ رابط وب مودم هم
+    ///                X-Stok ندارد و همه‌ی POSTهایش بدون آن می‌روند)؛ ارسال بدون X-Stok سازوکار مستند همین مدل است.
+    ///   • Unknown  — خطای ارتباطی هنگام دریافت توکن؛ سازوکار مدل «نامشخص» است و فرمان خطرناک ارسال نمی‌شود.
+    /// </summary>
+    public enum MciStokMode { Unknown, Required, None }
+
     private sealed class MciContext : IDisposable
     {
         public string Key = "";
@@ -46,6 +55,7 @@ public static partial class LocalNet
         public HttpClient Http = null!;
         public CookieContainer Jar = null!;
         public string Stok = "";
+        public MciStokMode StokMode = MciStokMode.Unknown;
         public DateTime Born = DateTime.Now;
         public bool LoggedIn;
 
@@ -133,6 +143,21 @@ public static partial class LocalNet
         catch (OperationCanceledException) { return (false, "", 0, "تایم‌اوت", ""); }
         catch (HttpRequestException ex) { return (false, "", 0, ex.GetType().Name, ""); }
         catch (Exception ex) { return (false, "", 0, ex.GetType().Name, ""); }
+    }
+
+    /// <summary>سنجش اتصال TCP به مقصدِ base پیش از ارسال فرمان خطرناک (گزارش ۳.۳ — تفکیک پیش از ارسال)</summary>
+    private static async Task<bool> TcpReachableAsync(string baseUrl, int timeoutMs, CancellationToken ct)
+    {
+        try
+        {
+            var uri = new Uri(baseUrl);
+            using var tcp = new System.Net.Sockets.TcpClient { NoDelay = true };
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(Math.Max(500, timeoutMs));
+            await tcp.ConnectAsync(uri.Host, uri.Port, cts.Token);
+            return tcp.Connected;
+        }
+        catch { return false; }
     }
 
     /// <summary>آیا پاسخ، XML مودم است؟ (ریشه‌ی <c>&lt;xml&gt;</c> یا تگ موردانتظار)</summary>
@@ -952,13 +977,21 @@ public static partial class LocalNet
             return null;
         }
 
-        // ۴) توکن نشست برای POSTها (LT643) — HA6400 این endpoint را ندارد؛ خطا مهم نیست و GETها هم X-Stok نمی‌خواهند
+        // ۴) توکن نشست برای POSTها — گزارش بازبینی ۳.۱: LT643 و HA6400 اینجا از هم جدا می‌شوند
         var sess = await SendAsync(http, HttpMethod.Get,
             $"{baseUrl}/cgi-bin/maintenance.cgi?Command=getSessinStok", null, "", ct,
             referer: baseUrl + "/overview.html");
         string sessStok = MciValue(sess.body, "sess_stok");
 
-        diag?.Add(true, "setLOGINvalue", "لاگین پذیرفته شد" + (sessStok.Length > 0 ? " · توکن نشست هم آمد" : ""));
+        // تفکیک مستند: توکن آمد = خانواده‌ی LT643؛ پاسخ HTTP بدون توکن = خانواده‌ی HA6400 (خودِ مودم هم X-Stok ندارد)؛
+        // خطای ارتباطی = سازوکار نامشخص → فرمان خطرناک نباید ارسال شود (RebootMciAsync این را چک می‌کند).
+        MciStokMode stokMode = sessStok.Length > 0 ? MciStokMode.Required
+            : sess.ok ? MciStokMode.None
+            : MciStokMode.Unknown;
+
+        diag?.Add(true, "setLOGINvalue", "لاگین پذیرفته شد" + (sessStok.Length > 0
+            ? " · توکن نشست هم آمد (خانواده‌ی LT643)"
+            : stokMode == MciStokMode.None ? " · این فریم‌ور X-Stok ندارد (خانواده‌ی HA6400)" : " · وضعیت X-Stok نامشخص"));
 
         ctx = new MciContext
         {
@@ -967,6 +1000,7 @@ public static partial class LocalNet
             Http = http,
             Jar = jar,
             Stok = sessStok,
+            StokMode = stokMode,
             LoggedIn = true
         };
         lock (MciLock)
@@ -1001,24 +1035,54 @@ public static partial class LocalNet
         var ctx = await AcquireAsync(host, port, user, pass, timeoutMs, ct, preferredBase);
         if (ctx == null)
             return (RebootOutcome.NotSent, MciNote.Length > 0 ? MciNote : "نشست ورود مودم برقرار نشد");
-        if (string.IsNullOrWhiteSpace(ctx.Stok))
+
+        // ── ۳.۱ گزارش بازبینی: سازوکار احراز هویت هر مدل جداگانه ──
+        // LT643 (StokMode.Required): فرمان فقط با X-Stok — همان سازوکار مستند و آزموده.
+        // HA6400 (StokMode.None): این فریم‌ور اصلاً X-Stok ندارد و همه‌ی POSTهایش بدون آن می‌روند؛
+        //   ارسال بدون X-Stok سازوکار مستند همین مدل است (نه یک استثنای بی‌پشتوانه).
+        // نامشخص (StokMode.Unknown): هیچ فرمان خطرناکی ارسال نمی‌شود.
+        string stokToSend;
+        string familyNote;
+        switch (ctx.StokMode)
         {
+            case MciStokMode.Required:
+                stokToSend = ctx.Stok;
+                familyNote = "LT643 (با X-Stok)";
+                break;
+            case MciStokMode.None:
+                stokToSend = "";
+                familyNote = "HA6400 (بدون X-Stok — سازوکار مستند این فریم‌ور)";
+                break;
+            default:
+                ctx.Dispose();
+                return (RebootOutcome.NotSent,
+                    "سازوکار احراز هویت این مودم مشخص نیست (دریافت X-Stok با خطای ارتباطی روبه‌رو شد)؛ " +
+                    "طبق سیاست ایمنی، فرمان ریبوت ارسال نشد");
+        }
+
+        // ── ۳.۳ گزارش بازبینی: تفکیک «شکست پیش از ارسال» از «شکست پس از ارسال» ──
+        // اول اتصال TCP به مقصد سنجیده می‌شود؛ اگر همین هم برقرار نشود، فرمان قطعاً ارسال نشده (NotSent)
+        // نه «نامشخص». فقط اگر اتصال برقرار بود و بعد پاسخ نرسید، نتیجه Indeterminate است.
+        if (!await TcpReachableAsync(ctx.Base, Math.Min(Math.Max(timeoutMs, 800), 2500), ct))
+        {
+            lock (MciLock) { if (ReferenceEquals(_mci, ctx)) _mci = null; _mciLastNote = ""; }
             ctx.Dispose();
-            return (RebootOutcome.NotSent, "توکن X-Stok مودم دریافت نشد؛ ریبوت انجام نشد");
+            return (RebootOutcome.NotSent,
+                "اتصال به مودم پیش از ارسال فرمان برقرار نشد؛ فرمان ریبوت ارسال نشد (قطعی یا ریبوت در جریان)");
         }
 
         var result = await SendAsync(ctx.Http, HttpMethod.Post,
-            ctx.Base + "/cgi-bin/systemreboot.cgi", "Command=Reset", ctx.Stok, ct,
+            ctx.Base + "/cgi-bin/systemreboot.cgi", "Command=Reset", stokToSend, ct,
             referer: ctx.Base + "/system_reboot.html", xhr: true);
 
         RebootOutcome outcome;
         string note;
         if (!result.ok)
         {
-            // فرمان به مودم رسیده و پاسخی نیامده — دقیقاً همان حالتی که مودم فرمان را گرفته و
+            // اتصال TCP برقرار شده بود و درخواست رفت؛ پاسخی نیامده — دقیقاً همان حالتی که مودم فرمان را گرفته و
             // پیش از پاسخ ارتباط را بریده باشد. نتیجه نامشخص است و فرمان تکراری نمی‌رود.
             outcome = RebootOutcome.Indeterminate;
-            note = "فرمان ریبوت ارسال شد ولی پاسخی نرسید (" +
+            note = "فرمان ریبوت به " + familyNote + " ارسال شد ولی پاسخی نرسید (" +
                    (result.err.Length > 0 ? result.err : "قطع ارتباط") + ")؛ نتیجه نامشخص است";
         }
         else if (LooksLikeHtmlLogin(result.body) || LooksLikeMciFamilyLogin(result.body))
@@ -1030,7 +1094,7 @@ public static partial class LocalNet
         else if (result.code is >= 200 and < 400)
         {
             outcome = RebootOutcome.Succeeded;
-            note = "فرمان Command=Reset ارسال و پاسخ موفق دریافت شد؛ قطع ارتباط مودم طبیعی است";
+            note = "فرمان Command=Reset به " + familyNote + " ارسال و پاسخ موفق دریافت شد؛ قطع ارتباط مودم طبیعی است";
         }
         else
         {

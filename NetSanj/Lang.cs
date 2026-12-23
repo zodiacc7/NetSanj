@@ -419,7 +419,8 @@ public static class Lang
     public static string RebootBlockText(RebootBlockReason r) => r switch
     {
         RebootBlockReason.PendingVerification => T("در انتظار نتیجه‌ی فرمان قبلی", "waiting for the previous command's result"),
-        RebootBlockReason.DnsOnlyFailure => T("مشکل DNS — ریبوت انجام نمی‌شود", "DNS problem — no reboot"),
+        RebootBlockReason.DnsOnlyFailure => T("خرابی DNS تأیید شد — ریبوت انجام نمی‌شود", "DNS failure confirmed — no reboot"),
+        RebootBlockReason.IpPathAvailable => T("مسیر IP باز است و DNS کار می‌کند — قطعی کامل نیست؛ ریبوت نمی‌کنیم", "IP path is open and DNS works — not a full outage; no reboot"),
         RebootBlockReason.RateLimited => T("سقف ریبوت در ۶ ساعت پر است", "6-hour reboot limit reached"),
         RebootBlockReason.CooldownActive => T("فاصله‌ی حداقل بین ریبوت‌ها رعایت نشده", "minimum gap between reboots not reached"),
         RebootBlockReason.DailyLimitReached => T("سقف روزانه‌ی ریبوت پر است", "daily reboot limit reached"),

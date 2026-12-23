@@ -98,15 +98,20 @@ internal static class Program
         await Test("Reboot: پاسخ HTTP ناموفق → Rejected", RebootSendError);
         await Test("Reboot: صفحه‌ی ورود به‌جای پاسخ → نشست منقضی، Rejected", RebootSendLoginPage);
         await Test("Reboot: هرگز RestoreDefault فرستاده نمی‌شود", RebootNeverFactoryReset);
+        await Test("Reboot: HA6400 بدون X-Stok — ریبوت با سازوکار مستند خودش ارسال می‌شود (۳.۱)", RebootHa6400WithoutStokOk);
+        await Test("Reboot: سازوکار X-Stok نامشخص → فرمان ارسال نمی‌شود (۳.۱)", RebootStokMechanismUnknownNotSent);
+        await Test("Reboot: قطع ارتباط «پیش از ارسال» → NotSent نه نامشخص (۳.۳)", RebootPreSendDropNotSent);
         await Test("Reboot: ورود ناموفق → NotSent و شمرده نمی‌شود", RebootLoginFailureNotSent);
         await Test("Policy: نتیجه‌ی نامشخص ارسال مجدد را مسدود می‌کند (بحرانی)", PolicyIndeterminateBlocksResend);
-        await Test("Policy: قطع و بازگشت Gateway ریبوت را تأیید می‌کند", PolicyGatewayDropConfirms);
+        await Test("Policy: چرخه‌ی Gateway به‌تنهایی تأیید قطعی نیست (§4)", PolicyGatewayCycleAloneNotEnough);
+        await Test("Policy: چرخه‌ی Gateway + بازگشت اینترنت = دو نشانه‌ی مستقل → تأیید (§4)", PolicyGatewayCyclePlusRecoveryConfirms);
         await Test("Policy: کاهش Uptime مودم ریبوت را تأیید می‌کند", PolicyUptimeDropConfirms);
         await Test("Policy: بازگشت اینترنت در Pending → Recovered", PolicyRecoveryResolves);
         await Test("Policy: انقضای پنجره‌ی تأیید → Unknown و باز هم ارسال نمی‌شود", PolicyPendingExpiry);
         await Test("Policy: سقف ۲ ریبوت در ۶ ساعت و فاصله‌ی ۳ ساعته", PolicyRateLimits);
         await Test("Policy: تاریخچه و Pending از Restart برنامه حفظ می‌شوند", PolicyPersistAcrossRestart);
-        await Test("Policy: خرابی DNS ریبوت نمی‌کند", PolicyDnsFailureBlocks);
+        await Test("Policy: خرابی تأییدشده‌ی DNS ریبوت نمی‌کند (۳.۴)", PolicyDnsFailureBlocks);
+        await Test("Policy: مسیر IP باز + DNS سالم → IpPathAvailable، نه خرابی DNS (۳.۴)", PolicyIpPathAvailableNoReboot);
         await Test("Policy: قطعی کوتاه‌تر از آستانه → BelowThreshold و با بازگشت صفر می‌شود", PolicyThreshold);
         await Test("Policy: Gateway در دسترس نیست → ریبوت نمی‌شود", PolicyGatewayDownBlocks);
         await Test("Policy: مودم آماده/اطلاعات ورود نیست → ریبوت نمی‌شود", PolicyModemNotReadyBlocks);
@@ -1387,6 +1392,60 @@ internal static class Program
         finally { LocalNet.ResetMci(); }
     }
 
+    private static async Task RebootHa6400WithoutStokOk()
+    {
+        // گزارش ۳.۱: HA6400 مسیر X-Stok ندارد — باید با سازوکار مستند خودش (بدون X-Stok) ریبوت شود
+        await using var sim = new MciSimServer { HasSessionStok = false };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.Succeeded,
+                "HA6400-style modem (no X-Stok endpoint) must accept reboot without X-Stok; got " + outcome + " (" + note + ")");
+            Assert(sim.RebootCommands == 1, "exactly one reboot command expected; got " + sim.RebootCommands);
+            lock (sim.Log)
+            {
+                Assert(sim.Log.Any(l => l.Contains("systemreboot.cgi") && l.Contains("Command=Reset")),
+                    "reboot body must be Command=Reset");
+                Assert(sim.Log.Any(l => l.Contains("xstok=False")), "reboot for HA6400 family must NOT carry X-Stok");
+                Assert(sim.Log.All(l => !l.Contains("RestoreDefault")), "factory reset must NEVER be sent");
+            }
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task RebootStokMechanismUnknownNotSent()
+    {
+        // گزارش ۳.۱: خطای ارتباطی هنگام دریافت X-Stok → سازوکار نامشخص → هیچ فرمان خطرناکی ارسال نمی‌شود
+        await using var sim = new MciSimServer { HasSessionStok = true, FailSessinStok = true };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.NotSent,
+                "unknown Stok mechanism must never send; got " + outcome + " (" + note + ")");
+            Assert(note.Contains("سازوکار"), "note must explain the unknown mechanism: " + note);
+            Assert(sim.RebootCommands == 0, "no reboot command must reach the modem; got " + sim.RebootCommands);
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task RebootPreSendDropNotSent()
+    {
+        // گزارش ۳.۳: اگر اتصال TCP «پیش از ارسال فرمان» برقرار نشود، نتیجه NotSent است نه Indeterminate
+        await using var sim = new MciSimServer { HasSessionStok = true, StopListenerAfterStok = true };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.NotSent,
+                "connection refused before send must be NotSent, not Indeterminate; got " + outcome + " (" + note + ")");
+            Assert(note.Contains("پیش از ارسال"), "note must say the command was not sent: " + note);
+            Assert(sim.RebootCommands == 0, "no reboot command must reach the modem; got " + sim.RebootCommands);
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
     // ───────────── ریبوت خودکار: منطق تصمیم و تأیید (AutoRebootController) ─────────────
 
     private static readonly DateTime T0 = new(2026, 6, 1, 12, 0, 0);
@@ -1419,18 +1478,42 @@ internal static class Program
         return Task.CompletedTask;
     }
 
-    private static Task PolicyGatewayDropConfirms()
+    private static Task PolicyGatewayCycleAloneNotEnough()
     {
+        // گزارش بازبینی §4: قطع‌وبازگشت Gateway به‌تنهایی تأیید قطعی نیست (کابل/وای‌فای هم می‌تواند باشد)
         var c = new AutoRebootController();
         c.ObserveExternal(true, false, T0);
         c.RecordAttempt(RebootOutcome.Succeeded, "ok", T0.AddMinutes(5));
         c.ObserveGateway(true, T0.AddMinutes(5));
-        c.ObserveGateway(false, T0.AddMinutes(6));   // مودم در حال ریبوت
-        c.ObserveGateway(true, T0.AddMinutes(7));    // برگشت
-        Assert(c.Verify == RebootVerify.Confirmed, "gateway drop+return must confirm the reboot; got " + c.Verify);
-        c.ObserveExternal(true, false, T0.AddMinutes(8));
+        c.ObserveGateway(false, T0.AddMinutes(6));   // شاید مودم در حال ریبوت…
+        c.ObserveGateway(true, T0.AddMinutes(7));    // …یا شاید کابل لحظه‌ای قطع شد
+        Assert(c.Verify == RebootVerify.Pending,
+            "gateway cycle alone must NOT confirm the reboot; got " + c.Verify);
         var r = c.Evaluate(GoodFacts(), T0.AddMinutes(8));
-        Assert(r != RebootBlockReason.PendingVerification, "confirmed reboot must clear the pending block; got " + r);
+        Assert(r == RebootBlockReason.PendingVerification, "still pending; got " + r);
+        // در نبود شواهد کافی، بعد از پنجره نتیجه «نامشخص» می‌ماند — نه تأیید
+        var r2 = c.Evaluate(GoodFacts(), T0.AddMinutes(25));
+        Assert(c.Verify == RebootVerify.Unknown, "without enough evidence the result stays Unknown; got " + c.Verify);
+        Assert(r2 != RebootBlockReason.PendingVerification, "expired window clears the pending block; got " + r2);
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicyGatewayCyclePlusRecoveryConfirms()
+    {
+        // §4: دو نشانه‌ی مستقل — چرخه‌ی Gateway «همراه با» بازگشت اینترنت خارجی → تأیید ریبوت
+        var c = new AutoRebootController();
+        c.ObserveExternal(true, false, T0);
+        c.RecordAttempt(RebootOutcome.Indeterminate, "", T0.AddMinutes(5));
+        c.ObserveGateway(true, T0.AddMinutes(5));
+        c.ObserveGateway(false, T0.AddMinutes(6));   // مودم در حال ریبوت
+        c.ObserveGateway(true, T0.AddMinutes(7));    // برگشت Gateway — هنوز به‌تنهایی کافی نیست
+        Assert(c.Verify == RebootVerify.Pending, "gateway cycle alone is not enough; got " + c.Verify);
+        c.ObserveInternet(true, T0.AddMinutes(9));   // بازگشت اینترنت — نشانه‌ی دوم مستقل
+        Assert(c.Verify == RebootVerify.Confirmed,
+            "gateway cycle + internet recovery (two independent signs) must confirm; got " + c.Verify);
+        c.ObserveExternal(false, null, T0.AddMinutes(9));
+        var r = c.Evaluate(GoodFacts(), T0.AddMinutes(10));
+        Assert(r == RebootBlockReason.ExternalUp, "confirmed reboot + internet up → no new reboot; got " + r);
         return Task.CompletedTask;
     }
 
@@ -1540,17 +1623,37 @@ internal static class Program
     private static Task PolicyDnsFailureBlocks()
     {
         var c = new AutoRebootController();
-        // همه‌ی نمونه‌ها شکست ولی IP در دسترس است → خرابی DNS، نه قطعی اینترنت (گزارش ۵.۳)
-        c.ObserveExternal(true, true, T0);
+        // گزارش ۳.۴: خرابی DNS فقط وقتی «تأیید شده» که تست DNS مستقل شکست خورده و مسیر IP باز باشد
+        c.ObserveExternal(true, false /*DNS واقعاً خراب*/, true /*مسیر IP باز*/, T0);
         var r1 = c.Evaluate(GoodFacts(), T0.AddMinutes(30));
-        Assert(r1 == RebootBlockReason.DnsOnlyFailure, "DNS-only failure must never reboot; got " + r1);
+        Assert(r1 == RebootBlockReason.DnsOnlyFailure, "confirmed DNS failure must never reboot; got " + r1);
         var r2 = c.Evaluate(GoodFacts(), T0.AddMinutes(60));
         Assert(r2 == RebootBlockReason.DnsOnlyFailure, "still blocked after an hour; got " + r2);
 
-        // اگر بعداً IP هم قطع شد، قطعی واقعی از همان لحظه شمرده می‌شود
-        c.ObserveExternal(true, false, T0.AddMinutes(61));
+        // اگر بعداً مسیر IP هم بسته شد، قطعی واقعی از همان لحظه شمرده می‌شود
+        c.ObserveExternal(true, null, false, T0.AddMinutes(61));
         var r3 = c.Evaluate(GoodFacts(), T0.AddMinutes(62));
         Assert(r3 == RebootBlockReason.BelowThreshold, "real outage restarts the threshold; got " + r3);
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicyIpPathAvailableNoReboot()
+    {
+        // گزارش ۳.۴: موفقیت TCP به‌تنهایی «خرابی DNS» را ثابت نمی‌کند — بدون تست DNS ناموفق،
+        // وضعیت IpPathAvailable است و ریبوت هم انجام نمی‌شود
+        var c = new AutoRebootController();
+        c.ObserveExternal(true, true /*DNS کار می‌کند*/, true /*مسیر IP باز*/, T0);
+        var r1 = c.Evaluate(GoodFacts(), T0.AddMinutes(30));
+        Assert(r1 == RebootBlockReason.IpPathAvailable,
+            "DNS fine + IP open must be IpPathAvailable, not DnsOnlyFailure; got " + r1);
+
+        // حتی بدون نتیجه‌ی تست DNS (null) هم نباید برچسب «خرابی DNS» بخورد
+        var c2 = new AutoRebootController();
+        c2.ObserveExternal(true, null, true, T0);
+        var r2 = c2.Evaluate(GoodFacts(), T0.AddMinutes(30));
+        Assert(r2 == RebootBlockReason.IpPathAvailable,
+            "unknown DNS state + IP open must NOT be labeled DNS failure; got " + r2);
+        Assert(r2 != RebootBlockReason.DnsOnlyFailure, "DnsOnlyFailure requires a confirmed DNS test");
         return Task.CompletedTask;
     }
 
@@ -1817,9 +1920,12 @@ internal static class Program
 
         // ── ریبوت (LT643: systemreboot.cgi?Command=Reset) — حالات واقعی پاسخ مودم ──
         public bool HasSessionStok;     // LT643: maintenance.cgi?Command=getSessinStok → توکن X-Stok
+        public bool FailSessinStok;     // خطای ارتباطی روی getSessinStok → سازوکار نامشخص (گزارش ۳.۱)
+        public bool StopListenerAfterStok;  // بعد از پاسخ getSessinStok شنونده بسته می‌شود (گزارش ۳.۳ — قطع پیش از ارسال)
         public SimRebootMode RebootMode = SimRebootMode.Ok;
         public int RebootCommands;      // تعداد فرمان‌های systemreboot دریافت‌شده
         private int _stateTwoSeen;
+        private bool _listenerStopped;
         private readonly TcpListener _listener;
         private readonly CancellationTokenSource _cts = new();
 
@@ -1910,9 +2016,18 @@ internal static class Program
             }
             if (path.Contains("maintenance.cgi", StringComparison.Ordinal))
             {
+                if (FailSessinStok) return null;   // اتصال بدون پاسخ بسته می‌شود — خطای ارتباطی
                 // LT643: maintenance.cgi?Command=getSessinStok → توکن X-Stok برای POSTها؛ HA6400 این endpoint را ندارد
                 if (HasSessionStok && path.Contains("Command=getSessinStok", StringComparison.Ordinal))
-                    return Xml("<xml><sess_stok>SESS789</sess_stok></xml>");
+                {
+                    var resp = Xml("<xml><sess_stok>SESS789</sess_stok></xml>");
+                    if (StopListenerAfterStok && !_listenerStopped)
+                    {
+                        _listenerStopped = true;
+                        try { _listener.Stop(); } catch { }   // از این لحظه اتصال تازه‌ای پذیرفته نمی‌شود
+                    }
+                    return resp;
+                }
                 return LoginPage();
             }   // HA6400 این endpoint را ندارد — درایور باید بی‌خیالش شود
 
@@ -1921,6 +2036,7 @@ internal static class Program
             if (method == "POST" && path.Contains("systemreboot.cgi", StringComparison.Ordinal))
             {
                 RebootCommands++;
+                lock (Log) Log.Add("xstok=" + head.Contains("X-Stok", StringComparison.OrdinalIgnoreCase));
                 return RebootMode switch
                 {
                     SimRebootMode.Ok => Xml("<xml><reboot><state>1</state></reboot></xml>"),

@@ -270,18 +270,47 @@ public static class Net
     private static bool IsChunked(string head) =>
         head.Contains("Transfer-Encoding: chunked", StringComparison.OrdinalIgnoreCase);
 
-    // ───────────── بررسی اتصال IP بدون DNS (تفکیک خرابی DNS از قطعی کامل) ─────────────
+    // ───────────── تفکیک خرابی DNS از قطعی کامل اینترنت (گزارش بازبینی ۳.۴) ─────────────
 
     /// <summary>
-    /// آیا دست‌کم یک مسیر IP مستقیم باز است؟ (TCP خام، بدون DNS و بدون پروکسی)
-    /// وقتی همه‌ی نمونه‌های HTTP شکست می‌خورند، این تست می‌گوید مشکل از DNS است یا اینترنت واقعاً قطع است.
+    /// آیا دست‌کم یک مسیر IP مستقیم باز است؟ (TCP خام، بدون DNS و بدون پروکسی — سه مقصد مستقل)
+    /// توجه (گزارش ۳.۴): باز بودن TCP به‌تنهایی ثابت نمی‌کند مشکل «DNS» است — این فقط می‌گوید
+    /// مسیر IP برقرار است؛ تشخیص DNS فقط با <see cref="DnsResolvesAsync"/> مستقل تأیید می‌شود.
     /// </summary>
-    public static async Task<bool> IpReachableAsync(CancellationToken ct)
+    public static async Task<bool> IpPathOpenAsync(CancellationToken ct)
     {
         var targets = new (string ip, int port)[] { ("1.1.1.1", 443), ("8.8.8.8", 53), ("9.9.9.9", 443) };
         var tasks = targets.Select(t => TcpProbeAsync(t.ip, t.port, 2500, ct)).ToArray();
         var results = await Task.WhenAll(tasks);
         return results.Any(ok => ok);
+    }
+
+    /// <summary>نام قدیمی — همان <see cref="IpPathOpenAsync"/> (سازگاری)</summary>
+    public static Task<bool> IpReachableAsync(CancellationToken ct) => IpPathOpenAsync(ct);
+
+    /// <summary>
+    /// تست «مستقل DNS» (گزارش بازبینی ۳.۴): آیا واقعاً نامی resolve می‌شود؟ دو نام مستقل
+    /// (بدون پروکسی، مستقیم از DNS سیستم)؛ فقط وقتی «هیچ‌کدام» resolve نشود false برمی‌گردد —
+    /// تا خرابی یک نام/مقصد به‌تنهایی «خرابی DNS» اعلام نشود.
+    /// </summary>
+    public static async Task<bool> DnsResolvesAsync(CancellationToken ct)
+    {
+        string[] names = { "www.cloudflare.com", "dns.google" };
+        var tasks = names.Select(n => DnsResolvesOneAsync(n, ct)).ToArray();
+        var results = await Task.WhenAll(tasks);
+        return results.Any(ok => ok);
+    }
+
+    private static async Task<bool> DnsResolvesOneAsync(string host, CancellationToken ct)
+    {
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(2500);
+            var addresses = await Dns.GetHostAddressesAsync(host, cts.Token);
+            return addresses is { Length: > 0 };
+        }
+        catch { return false; }
     }
 
     /// <summary>فقط باز شدن اتصال TCP؛ برای تشخیص «مسیر IP باز است»</summary>

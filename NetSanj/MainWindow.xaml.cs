@@ -595,6 +595,7 @@ public partial class MainWindow : Window
         string block = Lang.RebootBlockText(st.LastBlock);
         if (block.Length > 0 &&
             st.LastBlock is RebootBlockReason.PendingVerification or RebootBlockReason.DnsOnlyFailure
+                or RebootBlockReason.IpPathAvailable
                 or RebootBlockReason.RateLimited or RebootBlockReason.CooldownActive
                 or RebootBlockReason.DailyLimitReached or RebootBlockReason.DryRun
                 or RebootBlockReason.BelowThreshold or RebootBlockReason.MissingCredentials

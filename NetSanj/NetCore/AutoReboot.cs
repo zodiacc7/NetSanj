@@ -9,7 +9,10 @@ namespace NetSanj;
 // قاعده‌ی بحرانی (گزارش ۵.۱): نتیجه‌ی فرمان ریبوت فقط «موفق/ناموفق» نیست.
 //   • اگر مودم فرمان را بگیرد و پیش از پاسخ ارتباط را قطع کند، نتیجه «نامشخص» (Indeterminate) است.
 //   • تا وقتی نتیجه‌ی فرمان قبلی معلوم نشده (وضعیت Pending)، هرگز فرمان تکراری ارسال نمی‌شود.
-//   • تأیید ریبوت غیرمستقیم است: قطع و بازگشت Gateway یا کاهش Uptime مودم.
+//   • تأیید ریبوت غیرمستقیم و «چندنشانه‌ای» است (گزارش بازبینی §4): کاهش Uptime مودم به‌تنهایی
+//     نشانه‌ی مستقیم است؛ قطع‌وبازگشت Gateway به‌تنهایی «تأیید قطعی» نیست (ممکن است کابل/وای‌فای
+//     لحظه‌ای قطع شده باشد) و فقط وقتی با بازگشت اینترنت خارجی همراه شود ریبوت را تأیید می‌کند؛
+//     در نبود شواهد کافی، نتیجه تا پایان پنجره Pending و سپس Unknown می‌ماند.
 //   • هر فرمان «ارسال‌شده» (موفق یا نامشخص) در تاریخچه‌ی محدودیت (۲ بار در ۶ ساعت، فاصله‌ی ۳ ساعته) ثبت می‌شود.
 
 /// <summary>نتیجه‌ی ارسال فرمان ریبوت مودم</summary>
@@ -26,7 +29,7 @@ public enum RebootVerify
 {
     None,       // تلاشی ثبت نشده
     Pending,    // فرمان ارسال شده؛ نتیجه هنوز معلوم نیست — ارسال مجدد ممنوع
-    Confirmed,  // ریبوت تأیید شد (قطع و بازگشت Gateway یا کاهش Uptime)
+    Confirmed,  // ریبوت تأیید شد — کاهش Uptime مودم، یا قطع‌وبازگشت Gateway «همراه با» بازگشت اینترنت (دو نشانه‌ی مستقل)
     Recovered,  // اینترنت برگشت ولی امضای ریبوت دیده نشد
     Unknown     // پنجره‌ی تأیید تمام شد؛ نتیجه معلوم نشد
 }
@@ -38,7 +41,8 @@ public enum RebootBlockReason
     Disabled,            // قابلیت خاموش است
     LocalOff,            // پایش شبکه‌ی محلی خاموش است
     PendingVerification, // نتیجه‌ی فرمان قبلی هنوز معلوم نیست — مهم‌ترین محافظ در برابر ریبوت تکراری
-    DnsOnlyFailure,      // نمونه‌ها شکستند ولی IP در دسترس است → مشکل DNS، نه قطعی کامل اینترنت
+    DnsOnlyFailure,      // خرابی DNS «تأیید شده» و مسیر IP باز است — ریبوت نمی‌کنیم
+    IpPathAvailable,     // نمونه‌ها شکستند ولی DNS کار می‌کند و مسیر IP باز است — قطعی کامل نیست (گزارش ۳.۴)
     GatewayDown,         // Gateway پاسخ نمی‌دهد — مشکل داخلی است
     ExternalUp,          // اینترنت خارجی قطع نیست
     BelowThreshold,      // قطعی هنوز به مدت تعیین‌شده نرسیده
@@ -108,10 +112,11 @@ public sealed class AutoRebootController
 
     private readonly List<DateTime> _attempts = new();
     private DateTime? _pendingSince;
-    private bool _gatewayDroppedWhilePending;
+    private bool _gatewayDroppedWhilePending;   // نشانه‌ی ضعیف: قطع‌وبازگشت Gateway در پنجره‌ی Pending
     private double? _lastUptimeSec;
     private DateTime? _outageSince;
     private bool _dnsSuspected;
+    private bool _ipPathAvailable;
 
     public RebootVerify Verify { get; private set; } = RebootVerify.None;
     public DateTime? LastTryAt { get; private set; }
@@ -145,40 +150,49 @@ public sealed class AutoRebootController
     // ───────────── مشاهدات (هر بررسی) ─────────────
 
     /// <summary>
-    /// وضعیت اینترنت خارجی از دید نمونه‌ها.
-    /// <paramref name="ipReachable"/> فقط وقتی معنا دارد که همه‌ی نمونه‌ها شکست خورده باشند:
-    /// true = IP در دسترس است ولی نام‌ها resolve نمی‌شوند → خرابی DNS؛ ریبوت نکن.
+    /// وضعیت اینترنت خارجی از دید نمونه‌ها — گزارش بازبینی ۳.۴: موفقیت TCP به‌تنهایی ثابت نمی‌کند
+    /// مشکل «DNS» است. فقط وقتی <paramref name="dnsResolves"/> صریحاً false شده (تست DNS مستقل شکست خورده)
+    /// و مسیر IP باز است، تشخیص DnsOnlyFailure مجاز است. اگر DNS کار می‌کند و مسیر IP باز است ولی
+    /// نمونه‌های HTTP شکست می‌خورند، وضعیت «IpPathAvailable» ثبت می‌شود (قطعی کامل نیست؛ ریبوت نکن).
     /// </summary>
-    public void ObserveExternal(bool allSamplesLost, bool? ipReachable, DateTime now)
+    public void ObserveExternal(bool allSamplesLost, bool? ipReachable, DateTime now) =>
+        ObserveExternal(allSamplesLost, null, ipReachable, now);
+
+    /// <summary>امضای کامل‌تر با نتیجه‌ی تست مستقل DNS (null = تست DNS انجام نشده)</summary>
+    public void ObserveExternal(bool allSamplesLost, bool? dnsResolves, bool? ipPathOpen, DateTime now)
     {
         if (!allSamplesLost)
         {
             _outageSince = null;
             _dnsSuspected = false;
+            _ipPathAvailable = false;
             return;
         }
-        if (ipReachable == true)
+        if (ipPathOpen == true)
         {
-            // خرابی DNS «قطعی قابل‌ریبوت» نیست — شمارنده‌ی قطعی هم نباید جلو برود
-            _dnsSuspected = true;
+            // مسیر IP باز است → «قطعی کامل اینترنت» تأیید نشده؛ ریبوت اشتباه ممنوع
+            _dnsSuspected = dnsResolves == false;   // فقط با خرابی «تأییدشده‌ی DNS»
+            _ipPathAvailable = dnsResolves != false;
             _outageSince = null;
             return;
         }
         _dnsSuspected = false;
+        _ipPathAvailable = false;
         if (_outageSince == null) _outageSince = now;
     }
 
-    /// <summary>در دسترس بودن Gateway — قطع و بازگشت آن در وضعیت Pending امضای ریبوت است</summary>
+    /// <summary>
+    /// در دسترس بودن Gateway — قطع‌وبازگشت آن در وضعیت Pending «نشانه‌ی ضعیف» ثبت می‌شود ولی
+    /// به‌تنهایی ریبوت را تأیید نمی‌کند (گزارش بازبینی §4: ممکن است وای‌فای/کابل لحظه‌ای قطع شده باشد).
+    /// تأیید فقط با کاهش Uptime، یا همراه شدن همین نشانه با بازگشت اینترنت خارجی.
+    /// </summary>
     public void ObserveGateway(bool alive, DateTime now)
     {
-        if (_pendingSince != null && now - _pendingSince <= PendingTimeout)
-        {
-            if (!alive) _gatewayDroppedWhilePending = true;
-            else if (_gatewayDroppedWhilePending) ConfirmReboot(now);
-        }
+        if (_pendingSince != null && now - _pendingSince <= PendingTimeout && !alive)
+            _gatewayDroppedWhilePending = true;
     }
 
-    /// <summary>Uptime مودم (ثانیه) — کاهش آن در وضعیت Pending امضای قطعی ریبوت است</summary>
+    /// <summary>Uptime مودم (ثانیه) — کاهش آن در وضعیت Pending نشانه‌ی «مستقیم» و قطعی ریبوت است</summary>
     public void ObserveUptime(double? uptimeSec, DateTime now)
     {
         if (_pendingSince != null && now - _pendingSince <= PendingTimeout &&
@@ -187,14 +201,26 @@ public sealed class AutoRebootController
         if (uptimeSec.HasValue) _lastUptimeSec = uptimeSec;
     }
 
-    /// <summary>بازگشت اینترنت در وضعیت Pending — نتیجه «Recovered» ثبت می‌شود</summary>
+    /// <summary>
+    /// بازگشت اینترنت در وضعیت Pending — اگر پیش‌تر قطع‌وبازگشت Gateway هم دیده شده باشد، این دو
+    /// نشانه‌ی مستقل با هم ریبوت را «تأیید» می‌کنند؛ در غیر این صورت نتیجه «Recovered» است
+    /// (اینترنت برگشت؛ نیازی به تأیید ریبوت نیست).
+    /// </summary>
     public void ObserveInternet(bool ok, DateTime now)
     {
         if (ok && _pendingSince != null && now - _pendingSince <= PendingTimeout)
         {
-            _pendingSince = null;
-            Verify = RebootVerify.Recovered;
-            Dirty = true;
+            if (_gatewayDroppedWhilePending)
+            {
+                // دو نشانه‌ی مستقل: Gateway چرخید و اینترنت هم برگشت → ریبوت تأیید شد
+                ConfirmReboot(now);
+            }
+            else
+            {
+                _pendingSince = null;
+                Verify = RebootVerify.Recovered;
+                Dirty = true;
+            }
         }
     }
 
@@ -232,6 +258,7 @@ public sealed class AutoRebootController
         if (!f.LocalOn) { ResetOutage(); return RebootBlockReason.LocalOff; }
         if (_pendingSince != null) return RebootBlockReason.PendingVerification;
         if (_dnsSuspected) return RebootBlockReason.DnsOnlyFailure;
+        if (_ipPathAvailable) return RebootBlockReason.IpPathAvailable;
 
         if (!f.GatewayAlive)
         {
