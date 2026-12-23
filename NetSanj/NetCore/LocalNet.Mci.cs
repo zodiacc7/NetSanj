@@ -1122,10 +1122,11 @@ public static partial class LocalNet
                 // LT643 (مدل EG3013…): سازوکار مستند — POSTها فقط با X-Stok؛ بدون توکن هیچ فرمانی نمی‌رود
                 if (string.IsNullOrWhiteSpace(ctx.Stok))
                 {
+                    string modelName = ctx.Model;   // پیش از Dispose ذخیره می‌شود (Dispose نشست را پاک می‌کند)
                     lock (MciLock) { if (ReferenceEquals(_mci, ctx)) _mci = null; _mciLastNote = ""; }
                     ctx.Dispose();
                     return (RebootOutcome.NotSent,
-                        $"مدل {ctx.Model} (خانواده‌ی LT643) شناسایی شد ولی X-Stok دریافت نشد — " +
+                        $"مدل {modelName} (خانواده‌ی LT643) شناسایی شد ولی X-Stok دریافت نشد — " +
                         "طبق سازوکار مستند این مدل، ریبوت بدون X-Stok ارسال نمی‌شود");
                 }
                 stokToSend = ctx.Stok;
@@ -1139,13 +1140,14 @@ public static partial class LocalNet
                 break;
             default:
                 // مدل شناسایی نشد یا شناخته‌شده نیست — برای مدل تأییدنشده هیچ فرمان خطرناکی ارسال نمی‌شود
+                string detected = ctx.Model;   // پیش از Dispose ذخیره می‌شود (Dispose نشست را پاک می‌کند)
                 lock (MciLock) { if (ReferenceEquals(_mci, ctx)) _mci = null; _mciLastNote = ""; }
                 ctx.Dispose();
                 return (RebootOutcome.NotSent,
-                    ctx.Model.Length == 0
+                    detected.Length == 0
                         ? "مدل مودم از systeminfo.cgi شناسایی نشد — طبق سیاست ایمنی فرمان ریبوت ارسال نشد " +
                           "(ورود موفق بدون X-Stok به‌تنهایی HA6400 بودن را ثابت نمی‌کند)"
-                        : $"مدل «{ctx.Model}» شناخته‌شده نیست — برای مدل تأییدنشده فرمان خطرناک ارسال نمی‌شود");
+                        : $"مدل «{detected}» شناخته‌شده نیست — برای مدل تأییدنشده فرمان خطرناک ارسال نمی‌شود");
         }
 
         // ── ۳.۳ گزارش بازبینی: تفکیک «شکست پیش از ارسال» از «شکست پس از ارسال» ──
