@@ -359,3 +359,12 @@ WAN، دستگاه‌ها و مهم: `net_statistics` روی HA6400 هم هست 
 - در سندباکس Linux، کامپایل C# ممکن نیست (`api.nuget.org` و `dotnetcli` بسته‌اند)؛ از پیمایش نحوی tree-sitter C# (`/tmp/tscheck`) برای چک سریع استفاده شد — منبعِ حقیقت همان CI است.
 - **دسترسی لاگ Actions در این سندباکس بسته است** (امضای blobهای Azure رد می‌شود). برای دیدن نتیجه‌ی تست از این راه‌ها استفاده کنید: کامنتِ خودکار روی PR (`actions/github-script`) یا آرتیفکت `test-results`. الگوی کار: CI را با commit "چاپ" کنید، نتیجه را از PR بخوانید.
 - `git remote` به‌صورت موقت به `https://x-access-token:<token>@github.com/...` تنظیم شد تا `fetch` کار کند؛ توکن در `.git/config` است (از اسنپ‌شات مستثنی).
+
+
+## به‌روزرسانی ۲۰۲۶-۱۲-۲۳ — گزارش سوم (new-2.txt) + نسخه‌ی 2.0.0.pre.1
+- ایراد ۱: تصمیم ریبوت MCI فقط از روی مدل واقعی systeminfo.cgi (product_model)؛ نبودِ X-Stok هرگز HA6400 حساب نمی‌شود؛ EG3013→LT643 با X-Stok، HA6400→بدون X-Stok، ناشناخته/تشخیص‌نشده→NotSent.
+- ایراد ۲: ModemHttpTransport.cs (جدید) — همه‌ی HTTP واقعی مودم (MCI + ProbePage/GetJson) یکپارچه: بدون پروکسی، بدون Redirect خودکار، Redirect فقط هم‌مorigine حداکثر ۳ بار، TLS خودامضا فقط در این لایه، کوکی در ظرف نشست.
+- ایراد ۳: SendAsync خطای HttpRequestError برمی‌گرداند؛ ClassifySendFailure: اتصال/نام/TLS=NotSent، قطع حین پاسخ/تایم‌اوت=Indeterminate؛ موفقیت فقط 2xx؛ 3xx هرگز Succeeded نیست؛ بدون ارسال کورکورانه‌ی تکراری.
+- نسخه به دستور کاربر: 2.0.0.pre.1 (csproj / Lang.AppVersion / release.yml). هنوز هیچ Release/tag ای ساخته نشده — منتظر اجازه‌ی صریح کاربر.
+- CI run 51411180242 موفق: ۱۰۳ تست، ۰ شکست، ۰ هشدار کامپایلر. کامیت‌ها: 379ee02, 230e146, 94b760c.
+- پاسخ کامل: docs/modem-profile/REPORT3-RESPONSE.md. NMP-1 همچنان فقط زیرساخت — مهاجرت نشده. Factory Reset ممنوع و ارسال نمی‌شود.
