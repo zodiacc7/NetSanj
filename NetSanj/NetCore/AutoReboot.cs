@@ -228,7 +228,7 @@ public sealed class AutoRebootController
         if (_outageSince == null) return RebootBlockReason.ExternalUp;
 
         int threshold = Math.Clamp(f.ThresholdMinutes, 1, 60);
-        if ((now - _outageSince).TotalMinutes < threshold)
+        if ((now - _outageSince.Value).TotalMinutes < threshold)
             return RebootBlockReason.BelowThreshold;
 
         int windowCount = CountInWindow(now);
