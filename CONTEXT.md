@@ -368,3 +368,12 @@ WAN، دستگاه‌ها و مهم: `net_statistics` روی HA6400 هم هست 
 - نسخه به دستور کاربر: 2.0.0.pre.1 (csproj / Lang.AppVersion / release.yml). هنوز هیچ Release/tag ای ساخته نشده — منتظر اجازه‌ی صریح کاربر.
 - CI run 51411180242 موفق: ۱۰۳ تست، ۰ شکست، ۰ هشدار کامپایلر. کامیت‌ها: 379ee02, 230e146, 94b760c.
 - پاسخ کامل: docs/modem-profile/REPORT3-RESPONSE.md. NMP-1 همچنان فقط زیرساخت — مهاجرت نشده. Factory Reset ممنوع و ارسال نمی‌شود.
+
+
+## به‌روزرسانی ۲۰۲۶-۱۲-۲۳ — گزارش چهارم (new-3.txt): امنیت لایه‌ی HTTP مودم
+- سیاست مقصد «در خود لایه‌ی ModemHttpTransport» (ConnectCallback): فقط خصوصی/لینک‌لوکال + نام محلی؛ همه‌ی IPهای DNS مجاز؛ اتصال به همان IP تأییدشده (ضد rebinding) — حتی اگر فراخوان اعتبارسنجی نکند.
+- TLS خودامضا فقط وقتی مقصد «نشانی IP» خصوصی/لینک‌لوکال باشد؛ نام میزبان/مقصد عمومی فقط گواهی معتبر.
+- ProbePageAsync: اعتبارسنجی پیش از ساخت درخواست؛ Basic Authorization فقط برای مقصد تأییدشده؛ LocalNet.Mci.SendAsync: اعتبارسنجی هر پرش؛ PolicyBlocked → NotSent.
+- ۶ تست امنیتی جدید (مقصد عمومی، rebinding، نگهبان اتصال، Basic auth روی Redirect، TLS محلی، ریبوت IP عمومی) — CI run 51420006814 موفق: ۱۰۹ تست، ۰ شکست، ۰ هشدار.
+- عقب‌ماندگی شاخه از main رفع شد (ادغام a13d738 در c2f9ae7)؛ ۰ کامیت عقب، ۱۸ جلو؛ PR #13 باز/قابل‌ادغام؛ بدون Merge و بدون Release — تصمیم با کاربر. پاسخ: docs/modem-profile/REPORT4-RESPONSE.md.
+- نکته‌ی فنی: کلون ورک‌اسپیس shallow بود (shallow roots: 16dc6a6, a13d738) و اشاره‌گر شاخه یک‌بار به 16dc6a6 برگشته بود — با git reset --mixed به origin/arena/2b5305c9-netsanj و git fetch --unshallow بازیابی شد.
