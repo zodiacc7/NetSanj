@@ -7,15 +7,12 @@ name: Release
 on:
   push:
     tags: ["v*"]
-    branches: ["fix/monitoring-stability-auto-reboot"]
-  pull_request:
-    branches: ["main"]
   workflow_dispatch:
     inputs:
       version:
-        description: "نسخه برای اجرای دستی (مثلاً 1.2.0)"
-        required: false
-        default: "1.2.0"
+        description: "نسخه برای انتشار (مثلاً 2.0.0 یا 2.0.0.pre.3)"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -37,21 +34,29 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
-      - name: Resolve version
+      - name: Resolve and validate version
         id: ver
         shell: bash
         run: |
+          set -euo pipefail
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             raw_version="${GITHUB_REF_NAME#v}"
             tag="${GITHUB_REF_NAME}"
           elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            raw_version="${{ github.event.inputs.version }}"
+            raw_version="${{ inputs.version }}"
             tag="v${raw_version}"
           else
-            raw_version="2.0.0.pre.2"
-            tag="v${raw_version}"
+            echo "Unsupported release trigger" >&2
+            exit 1
           fi
-          # NuGet requires prerelease identifiers after a hyphen, not a dot.
+          if [[ ! "$raw_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.pre\.[0-9]+)?$ ]]; then
+            echo "Invalid version: $raw_version (expected X.Y.Z or X.Y.Z.pre.N)" >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]] && git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1; then
+            echo "Tag already exists: ${tag}" >&2
+            exit 1
+          fi
           version="${raw_version/.pre/-pre}"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
