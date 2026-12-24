@@ -450,10 +450,10 @@ public static class ModemProfileStore
             Reload();
             res.Ok = true;
             if (wasPresent || existed) res.Updated++; else res.Added++;
-            res.MessageFa = existed
+            res.MessageFa = (wasPresent || existed)
                 ? $"پروفایل «{prof.LabelText(true)}» به‌روز شد (فقط همین یک پروفایل)"
                 : $"پروفایل «{prof.LabelText(true)}» دانلود شد (فقط همین یک پروفایل)";
-            res.MessageEn = existed
+            res.MessageEn = (wasPresent || existed)
                 ? $"Profile '{prof.LabelText(false)}' was updated (only this one)"
                 : $"Profile '{prof.LabelText(false)}' was downloaded (only this one)";
             return res;
@@ -468,7 +468,7 @@ public static class ModemProfileStore
         catch (Exception ex)
         {
             res.Ok = false;
-            res.FailedFiles.Add(entry.File);
+            res.FailedFiles.Add(entry?.File ?? "");
             res.MessageFa = $"خطا در دریافت پروفایل: {Short(ex)} — پروفایل‌های فعلی دست‌نخورده ماندند";
             res.MessageEn = $"Profile download error: {Short(ex)} — existing profiles were kept unchanged";
             return res;
