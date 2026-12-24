@@ -37,13 +37,15 @@ jobs:
       - name: Resolve and validate version
         id: ver
         shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             raw_version="${GITHUB_REF_NAME#v}"
             tag="${GITHUB_REF_NAME}"
           elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            raw_version="${{ inputs.version }}"
+            raw_version="$REQUESTED_VERSION"
             tag="v${raw_version}"
           else
             echo "Unsupported release trigger" >&2
