@@ -403,3 +403,15 @@ WAN، دستگاه‌ها و مهم: `net_statistics` روی HA6400 هم هست 
 - PR #15 («Fix modem profile updates, TLS validation, and release safeguards»، ۱۰ کامیت کاربر) بازبینی و تأیید شد: TLS سخت‌گیرانه در GuardedModemHttp، اعتبارسنجی سخت‌گیرانه‌ی index/دانلود + به‌روزرسانی «فقط همان یک پروفایل» هنگام تغییر نسخه/SHA، سخت‌سازی release.yml (ورودی اجباری، regex نسخه، بدون interpolation شل، fail-closed تگ تکراری) و سنجاق jsonschema در CI. سازگار با همه‌ی قیدهای پایدار؛ در main ادغام شد (cf267f8).
 - تغییرات v3 روی شاخه: AppVersion=3.0.0.pre.1، csproj=3.0.0-pre.1، پیام واقعی مسیر دانلود خودکار وقتی چیزی دانلود نشد، دقت حجم Light در قالب release (~۱٫۱ مگابایت)، REPORT6-RESPONSE.md.
 - release.yml دیگر نسخه‌ی hardcode ندارد — نسخه فقط از ورودی اجباری/تگ می‌آید.
+
+
+## انتشار v3.0.0.pre.1 — ۲۰۲۶-۱۲-۲۴ (دستور صریح کاربر)
+- PR #16 در main ادغام شد (main = 94c0a68، CI run 51535872567 سبز: ۱۱۲ تست، ۰ شکست، ۰ خطا).
+- gh workflow run release.yml --ref main -f version=3.0.0.pre.1 → run ‏51536641424 موفق در همه‌ی گام‌ها.
+- Release v3.0.0.pre.1 — Pre-release، تگ روی 94c0a68، Portable (~۶۶MB) + Light (~۱٫۱MB) + SHA256SUMS؛ یادداشت فارسی الف/ب درج شد. Latest پایدار همچنان v1.6.1.
+- نکته‌ی تکرارشونده: پس از ساخت، release موقتاً Latest می‌خورد؛ یک بار دیگر gh release edit <tag> --prerelease (بدون --latest=false) کافی است و /releases/latest به v1.6.1 برمی‌گردد.
+
+
+## اصلاحیه‌ی ۲۰۲۶-۱۲-۲۴ — شماره‌ی نسخه‌ی پیش‌نمایش ۳ (تذکر کاربر)
+- کاربر اعلام کرد منظورش از «ورژن ۳ پیشنمایش» سومین پیش‌انتشار سری ۲ بوده است: v2.0.0.pre.3 (نه v3.0.0.pre.1).
+- ریلیز و تگ v3.0.0.pre.1 حذف شدند؛ نسخه‌ها به 2.0.0.pre.3 اصلاح (Lang.AppVersion، csproj، متن راهنمای release.yml، REPORT6) و انتشار با gh workflow run release.yml --ref main -f version=2.0.0.pre.3 انجام می‌شود.

@@ -354,7 +354,7 @@ public static class Lang
     public static string ResetSettingsBody => T("همه تنظیمات به مقادیر پیش‌فرض برمی‌گردد. تاریخچه پاک نمی‌شود.", "All settings return to defaults. History is kept.");
     public static string ResetDone => T("تنظیمات به پیش‌فرض برگشت", "Settings were reset");
     public static string DataPathLbl => T("محل ذخیره تنظیمات و تاریخچه", "Settings and history are stored in");
-    public static string AppVersion => "3.0.0.pre.1";
+    public static string AppVersion => "2.0.0.pre.3";
 
     // ───────────── پایش مودم (تنظیمات) ─────────────
     public static string ModemMonitorSection => T("پایش مودم", "Modem monitoring");

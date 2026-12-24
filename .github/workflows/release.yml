@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "نسخه برای انتشار (مثلاً 3.0.0 یا 3.0.0.pre.2)"
+        description: "نسخه برای انتشار (مثلاً 2.0.0 یا 2.0.0.pre.3)"
         required: true
         type: string
 

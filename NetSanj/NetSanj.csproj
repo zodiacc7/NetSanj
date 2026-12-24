@@ -9,8 +9,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>NetSanj</AssemblyName>
     <RootNamespace>NetSanj</RootNamespace>
-    <!-- NuGet SemVer prerelease uses a hyphen; release tag remains v3.0.0.pre.1-style. -->
-    <Version>3.0.0-pre.1</Version>
+    <!-- NuGet SemVer prerelease uses a hyphen; release tag remains v2.0.0.pre.3-style. -->
+    <Version>2.0.0-pre.3</Version>
     <Authors>NetSanj</Authors>
     <Product>نت‌سنج</Product>
     <Description>پایش کیفیت اتصال اینترنت — بین‌الملل، داخلی و فیلترشکن</Description>
