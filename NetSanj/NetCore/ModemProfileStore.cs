@@ -62,6 +62,7 @@ public static class ModemProfileStore
 
     private static readonly Regex FileNameRx = new("^[A-Za-z0-9._-]+\\.json$", RegexOptions.Compiled);
     private static readonly Regex IdRx = new("^[a-z0-9][a-z0-9-]{1,63}$", RegexOptions.Compiled);
+    private static readonly Regex ProfileVersionRx = new("^[0-9]+\\.[0-9]+\\.[0-9]+$", RegexOptions.Compiled);
     private const int MaxProfileBytes = 256 * 1024;
     private const int MaxIndexProfiles = 32;
 
@@ -242,6 +243,11 @@ public static class ModemProfileStore
                             Fail($"شناسه‌ی «{id}» در فهرست نامعتبر است", $"invalid profile id '{id}' in the index");
                             ok = false; break;
                         }
+                        if (!ProfileVersionRx.IsMatch(ver))
+                        {
+                            Fail($"نسخه‌ی پروفایل «{id}» باید به شکل x.y.z باشد", $"invalid profileVersion for '{id}' (expected x.y.z)");
+                            ok = false; break;
+                        }
                         if (!FileNameRx.IsMatch(file) || file.Equals("index.json", StringComparison.OrdinalIgnoreCase) ||
                             !string.Equals(Path.GetFileName(file), file, StringComparison.Ordinal))
                         {
@@ -375,7 +381,10 @@ public static class ModemProfileStore
         string baseUrl = string.IsNullOrWhiteSpace(baseUrlOverride) ? GitHubBase : baseUrlOverride!;
         try
         {
-            if (entry == null || entry.Id.Length == 0 || entry.File.Length == 0)
+            if (entry == null || !IdRx.IsMatch(entry.Id) || !FileNameRx.IsMatch(entry.File) ||
+                entry.File.Equals("index.json", StringComparison.OrdinalIgnoreCase) ||
+                !ProfileVersionRx.IsMatch(entry.ProfileVersion) || entry.Sha256.Length != 64 ||
+                !entry.Sha256.All(Uri.IsHexDigit))
             {
                 res.Ok = false;
                 res.MessageFa = "مدخل پروفایل نامعتبر است — چیزی دانلود نشد";
@@ -406,7 +415,8 @@ public static class ModemProfileStore
             var prof = ModemProfileJson.Parse(text);
             var problems = prof == null ? null : ModemProfileValidator.Validate(prof);
             if (prof == null || problems == null || ModemProfileValidator.HasErrors(problems) ||
-                !string.Equals(prof.Id, entry.Id, StringComparison.OrdinalIgnoreCase))
+                (!string.Equals(prof.Id, entry.Id, StringComparison.OrdinalIgnoreCase) ||
+                 !string.Equals(prof.ProfileVersion, entry.ProfileVersion, StringComparison.Ordinal)))
             {
                 res.Ok = false;
                 res.FailedFiles.Add(entry.File);
@@ -416,16 +426,34 @@ public static class ModemProfileStore
             }
             string dest = Path.Combine(UserDir, entry.File);
             bool existed = File.Exists(dest);
+            bool wasPresent = Get(entry.Id) != null;
             string tmp = dest + ".tmp";
-            File.WriteAllBytes(tmp, bytes);
-            File.Move(tmp, dest, overwrite: true); // ذخیره‌ی اتمیک
+            try
+            {
+                File.WriteAllBytes(tmp, bytes);
+                File.Move(tmp, dest, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(tmp)) File.Delete(tmp);
+            }
+            foreach (string oldFile in Directory.GetFiles(UserDir, "*.json"))
+            {
+                if (string.Equals(oldFile, dest, StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    var oldProfile = ModemProfileJson.Parse(File.ReadAllText(oldFile, Encoding.UTF8));
+                    if (string.Equals(oldProfile?.Id, entry.Id, StringComparison.OrdinalIgnoreCase)) File.Delete(oldFile);
+                }
+                catch { }
+            }
             Reload();
             res.Ok = true;
-            if (existed) res.Updated++; else res.Added++;
-            res.MessageFa = existed
+            if (wasPresent || existed) res.Updated++; else res.Added++;
+            res.MessageFa = (wasPresent || existed)
                 ? $"پروفایل «{prof.LabelText(true)}» به‌روز شد (فقط همین یک پروفایل)"
                 : $"پروفایل «{prof.LabelText(true)}» دانلود شد (فقط همین یک پروفایل)";
-            res.MessageEn = existed
+            res.MessageEn = (wasPresent || existed)
                 ? $"Profile '{prof.LabelText(false)}' was updated (only this one)"
                 : $"Profile '{prof.LabelText(false)}' was downloaded (only this one)";
             return res;
@@ -440,7 +468,7 @@ public static class ModemProfileStore
         catch (Exception ex)
         {
             res.Ok = false;
-            res.FailedFiles.Add(entry.File);
+            res.FailedFiles.Add(entry?.File ?? "");
             res.MessageFa = $"خطا در دریافت پروفایل: {Short(ex)} — پروفایل‌های فعلی دست‌نخورده ماندند";
             res.MessageEn = $"Profile download error: {Short(ex)} — existing profiles were kept unchanged";
             return res;
@@ -464,27 +492,51 @@ public static class ModemProfileStore
             res.MessageEn = "No profile id was given";
             return res;
         }
-        if (Get(want) != null)
-        {
-            res.Ok = true;
-            res.MessageFa = $"پروفایل «{Get(want)!.LabelText(true)}» از قبل موجود است — دانلود لازم نیست";
-            res.MessageEn = $"Profile '{Get(want)!.LabelText(false)}' is already present — no download needed";
-            return res;
-        }
+        var current = Get(want);
         var (entries, errFa, errEn) = await FetchIndexAsync(settings, ct, baseUrlOverride);
         if (entries == null)
         {
-            res.Ok = false;
-            res.MessageFa = errFa;
-            res.MessageEn = errEn;
+            res.Ok = current != null;
+            res.MessageFa = current != null
+                ? $"فهرست آنلاین در دسترس نیست؛ نسخه‌ی محلی «{current.LabelText(true)}» بدون به‌روزرسانی استفاده می‌شود. {errFa}"
+                : errFa;
+            res.MessageEn = current != null
+                ? $"Online index unavailable; using cached profile '{current.LabelText(false)}' without update. {errEn}"
+                : errEn;
             return res;
         }
         var entry = entries.FirstOrDefault(e => string.Equals(e.Id, want, StringComparison.OrdinalIgnoreCase));
         if (entry == null)
         {
-            res.Ok = false;
-            res.MessageFa = $"پروفایل «{want}» در فهرست گیتهاب نیست — دانلود نشد";
-            res.MessageEn = $"Profile '{want}' is not in the GitHub list — nothing was downloaded";
+            res.Ok = current != null;
+            res.MessageFa = current != null
+                ? $"پروفایل «{want}» در فهرست آنلاین نیست؛ نسخه‌ی محلی فعلی حفظ شد"
+                : $"پروفایل «{want}» در فهرست گیتهاب نیست — دانلود نشد";
+            res.MessageEn = current != null
+                ? $"Profile '{want}' is not in the online index; the existing local profile was kept"
+                : $"Profile '{want}' is not in the GitHub list — nothing was downloaded";
+            return res;
+        }
+        string localPath = Path.Combine(UserDir, entry.File);
+        bool currentMatches = current != null &&
+            string.Equals(current.ProfileVersion, entry.ProfileVersion, StringComparison.Ordinal) &&
+            File.Exists(localPath);
+        if (currentMatches)
+        {
+            try
+            {
+                var info = new FileInfo(localPath);
+                currentMatches = info.Length > 0 && info.Length <= MaxProfileBytes &&
+                    string.Equals(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(localPath))),
+                        entry.Sha256, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { currentMatches = false; }
+        }
+        if (currentMatches)
+        {
+            res.Ok = true;
+            res.MessageFa = $"پروفایل «{current!.LabelText(true)}» به‌روز است";
+            res.MessageEn = $"Profile '{current!.LabelText(false)}' is up to date";
             return res;
         }
         return await DownloadProfileAsync(entry, settings, ct, baseUrlOverride);
