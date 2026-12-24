@@ -3129,9 +3129,27 @@ internal static class Program
             Assert(Directory.GetFiles(Path.Combine(dir, "modems")).Length == 1, "exactly ONE file may exist after ensure");
             Assert(ModemProfileStore.Profiles.Count == 1, "exactly one profile in the store");
 
+            string oldJson = Encoding.UTF8.GetString(files["GoodProfile.json"]);
+            string oldSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(files["GoodProfile.json"])).ToLowerInvariant();
+            string updatedJson = oldJson.Replace("\"1.0.0\"", "\"1.1.0\"", StringComparison.Ordinal);
+            byte[] updatedBytes = Encoding.UTF8.GetBytes(updatedJson);
+            string updatedSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(updatedBytes)).ToLowerInvariant();
+            string index = Encoding.UTF8.GetString(files["index.json"]);
+            index = index.Replace(
+                "\"profileVersion\":\"1.0.0\",\"sha256\":\"" + oldSha + "\"",
+                "\"profileVersion\":\"1.1.0\",\"sha256\":\"" + updatedSha + "\"",
+                StringComparison.Ordinal);
+            files["GoodProfile.json"] = updatedBytes;
+            files["index.json"] = Encoding.UTF8.GetBytes(index);
+
+            var updated = await ModemProfileStore.EnsureProfileAsync("test-modem-x", null, CancellationToken.None, baseUrl);
+            Assert(updated.Ok && updated.Updated == 1, "ensure must update an installed profile when index version/hash changes: " + updated.MessageEn);
+            Assert(ModemProfileStore.Get("test-modem-x")?.ProfileVersion == "1.1.0", "updated profile version must be loaded");
+            Assert(Directory.GetFiles(Path.Combine(dir, "modems"), "*.json").Length == 1, "update must not leave duplicate profile files");
+
             var again = await ModemProfileStore.EnsureProfileAsync("test-modem-x", null, CancellationToken.None, baseUrl);
-            Assert(again.Ok && again.Added == 0 && again.Updated == 0, "second ensure must not download again: " + again.MessageEn);
-            Assert(again.MessageFa.Contains("از قبل موجود") && again.MessageEn.Contains("already present"), "clear bilingual message expected");
+            Assert(again.Ok && again.Added == 0 && again.Updated == 0, "current profile must not download again: " + again.MessageEn);
+            Assert(again.MessageFa.Contains("به‌روز") && again.MessageEn.Contains("up to date"), "clear bilingual up-to-date message expected");
 
             var missing = await ModemProfileStore.EnsureProfileAsync("no-such-profile", null, CancellationToken.None, baseUrl);
             Assert(!missing.Ok && missing.MessageFa.Contains("در فهرست گیتهاب نیست"), "unknown id must be reported clearly: " + missing.MessageFa);
