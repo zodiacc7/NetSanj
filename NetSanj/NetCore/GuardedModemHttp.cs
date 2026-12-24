@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Net.Security;
 
 namespace NetSanj;
 
@@ -38,7 +39,10 @@ public static class GuardedModemHttp
             AutomaticDecompression = DecompressionMethods.None
         };
         // گواهی مودم‌های خصوصی self-signed است؛ چون مقصد به نشانی خصوصی محدود شده، پذیرش آن فقط همین‌جا مجاز است
-        handler.SslOptions.RemoteCertificateValidationCallback = (_, _, _, _) => true;
+        handler.SslOptions.RemoteCertificateValidationCallback = (sender, certificate, chain, errors) =>
+            errors == SslPolicyErrors.None ||
+            ModemHttpTransport.IsLocalSelfSignedCertificateAcceptable(
+                (sender as SslStream)?.TargetHostName, certificate, chain, errors);
         handler.ConnectCallback = async (context, ct) =>
         {
             var ep = context.DnsEndPoint;
