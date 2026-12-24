@@ -410,3 +410,8 @@ WAN، دستگاه‌ها و مهم: `net_statistics` روی HA6400 هم هست 
 - gh workflow run release.yml --ref main -f version=3.0.0.pre.1 → run ‏51536641424 موفق در همه‌ی گام‌ها.
 - Release v3.0.0.pre.1 — Pre-release، تگ روی 94c0a68، Portable (~۶۶MB) + Light (~۱٫۱MB) + SHA256SUMS؛ یادداشت فارسی الف/ب درج شد. Latest پایدار همچنان v1.6.1.
 - نکته‌ی تکرارشونده: پس از ساخت، release موقتاً Latest می‌خورد؛ یک بار دیگر gh release edit <tag> --prerelease (بدون --latest=false) کافی است و /releases/latest به v1.6.1 برمی‌گردد.
+
+
+## اصلاحیه‌ی ۲۰۲۶-۱۲-۲۴ — شماره‌ی نسخه‌ی پیش‌نمایش ۳ (تذکر کاربر)
+- کاربر اعلام کرد منظورش از «ورژن ۳ پیشنمایش» سومین پیش‌انتشار سری ۲ بوده است: v2.0.0.pre.3 (نه v3.0.0.pre.1).
+- ریلیز و تگ v3.0.0.pre.1 حذف شدند؛ نسخه‌ها به 2.0.0.pre.3 اصلاح (Lang.AppVersion، csproj، متن راهنمای release.yml، REPORT6) و انتشار با gh workflow run release.yml --ref main -f version=2.0.0.pre.3 انجام می‌شود.
