@@ -55,9 +55,12 @@ jobs:
             echo "Invalid version: $raw_version (expected X.Y.Z or X.Y.Z.pre.N)" >&2
             exit 1
           fi
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]] && git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1; then
-            echo "Tag already exists: ${tag}" >&2
-            exit 1
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            existing_tag="$(git ls-remote --tags origin "refs/tags/${tag}")"
+            if [[ -n "$existing_tag" ]]; then
+              echo "Tag already exists: ${tag}" >&2
+              exit 1
+            fi
           fi
           version="${raw_version/.pre/-pre}"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
