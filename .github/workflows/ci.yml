@@ -33,7 +33,7 @@ jobs:
         run: |
           $out = ""
           $out += (python --version 2>&1 | Out-String)
-          $out += (python -m pip install jsonschema --quiet --disable-pip-version-check 2>&1 | Out-String)
+          $out += (python -m pip install jsonschema==4.23.0 --quiet --disable-pip-version-check 2>&1 | Out-String)
           $out += (python tools/validate_profiles.py 2>&1 | Out-String)
           $code = $LASTEXITCODE
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "## Profile validation (NMP-1)"
