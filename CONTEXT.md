@@ -397,3 +397,9 @@ WAN، دستگاه‌ها و مهم: `net_statistics` روی HA6400 هم هست 
 - انتشار با اجرای دستی: gh workflow run release.yml --ref main -f version=2.0.0.pre.2 — run ‏51440568031 موفق.
 - Release v2.0.0.pre.2 — Pre-release، تگ روی 1d26332، Portable (~۶۶MB) + Light (~۱٫۱MB) + SHA256SUMS؛ بدنه‌ی فارسی ۸ بندی درج شد. Latest پایدار همچنان v1.6.1.
 - نکته: پس از ساخت، gh release list موقتاً Latest نشان می‌داد؛ با --prerelease درست شد و /releases/latest دوباره v1.6.1 است.
+
+
+## به‌روزرسانی ۲۰۲۶-۱۲-۲۳ — بازبینی/اعمال PR #15 و آماده‌سازی v3.0.0.pre.1 (دستور صریح کاربر)
+- PR #15 («Fix modem profile updates, TLS validation, and release safeguards»، ۱۰ کامیت کاربر) بازبینی و تأیید شد: TLS سخت‌گیرانه در GuardedModemHttp، اعتبارسنجی سخت‌گیرانه‌ی index/دانلود + به‌روزرسانی «فقط همان یک پروفایل» هنگام تغییر نسخه/SHA، سخت‌سازی release.yml (ورودی اجباری، regex نسخه، بدون interpolation شل، fail-closed تگ تکراری) و سنجاق jsonschema در CI. سازگار با همه‌ی قیدهای پایدار؛ در main ادغام شد (cf267f8).
+- تغییرات v3 روی شاخه: AppVersion=3.0.0.pre.1، csproj=3.0.0-pre.1، پیام واقعی مسیر دانلود خودکار وقتی چیزی دانلود نشد، دقت حجم Light در قالب release (~۱٫۱ مگابایت)، REPORT6-RESPONSE.md.
+- release.yml دیگر نسخه‌ی hardcode ندارد — نسخه فقط از ورودی اجباری/تگ می‌آید.

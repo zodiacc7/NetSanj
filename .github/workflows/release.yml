@@ -2,7 +2,7 @@ name: Release
 
 # با گذاشتن تگ vX.Y.Z (یا اجرای دستی) دو نسخه EXE می‌سازد و در GitHub Releases می‌گذارد:
 #   • NetSanj-Portable.exe  — خودکفا (~۶۶ مگ)، روی هر ویندوز ۱۰/۱۱ بدون نصب .NET
-#   • NetSanj-Light.exe     — سبک (~۳۰۰ کیلوبایت)، نیازمند .NET 8 Desktop Runtime
+#   • NetSanj-Light.exe     — سبک (~۱٫۱ مگابایت)، نیازمند .NET 8 Desktop Runtime
 
 on:
   push:
@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "نسخه برای انتشار (مثلاً 2.0.0 یا 2.0.0.pre.3)"
+        description: "نسخه برای انتشار (مثلاً 3.0.0 یا 3.0.0.pre.2)"
         required: true
         type: string
 
@@ -120,7 +120,7 @@ jobs:
             | نسخه | حجم تقریبی | پیش‌نیاز |
             |---|---|---|
             | `NetSanj-Portable.exe` | ~۶۶ مگابایت | هیچ (خودکفا) |
-            | `NetSanj-Light.exe` | ~۳۰۰ کیلوبایت | [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0/runtime) |
+            | `NetSanj-Light.exe` | ~۱٫۱ مگابایت | [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0/runtime) |
 
             ویندوز ۱۰ و ۱۱ — x64. تنظیمات و تاریخچه در `%AppData%\NetSanj` ذخیره می‌شوند.
             جمع‌های SHA-256 در `SHA256SUMS.txt` هست.

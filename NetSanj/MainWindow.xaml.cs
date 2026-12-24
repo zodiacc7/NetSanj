@@ -750,11 +750,16 @@ public partial class MainWindow : Window
         try
         {
             var res = await Task.Run(() => ModemProfileStore.EnsureProfileAsync(profileId, _settings)).ConfigureAwait(true);
-            if (res.Ok)
+            if (res.Ok && (res.Added > 0 || res.Updated > 0))
             {
                 ProfilesStatus.Text = Lang.ProfileAutoDownloaded(ModemProfileStore.Get(profileId)?.LabelText(Lang.IsFa) ?? profileId);
                 PopulateModemTypes();
                 ApplyModemSettingsVisibility();
+            }
+            else if (res.Ok)
+            {
+                // چیزی دانلود نشد (به‌روز بود یا نسخه‌ی محلی حفظ شد) — پیام واقعیِ دوزبانه‌ی Store
+                ProfilesStatus.Text = Lang.IsFa ? res.MessageFa : res.MessageEn;
             }
             else
             {
