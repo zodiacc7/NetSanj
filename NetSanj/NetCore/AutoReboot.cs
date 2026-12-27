@@ -115,6 +115,9 @@ public sealed class AutoRebootController
     private bool _gatewayDroppedWhilePending;   // نشانه‌ی ضعیف: قطع‌وبازگشت Gateway در پنجره‌ی Pending
     private double? _lastUptimeSec;
     private DateTime? _outageSince;
+    private DateTime? _unstableSince;
+    private DateTime? _signalPoorSince;
+    private readonly Queue<(DateTime At, double LossPct)> _unstableSamples = new();
     private bool _dnsSuspected;
     private bool _ipPathAvailable;
 
@@ -179,6 +182,35 @@ public sealed class AutoRebootController
         _dnsSuspected = false;
         _ipPathAvailable = false;
         if (_outageSince == null) _outageSince = now;
+    }
+
+    /// <summary>ثبت ناپایداری اینترنت با میانگین متحرک Loss برای تحمل وصل‌و‌قطع‌های کوتاه</summary>
+    public void ObserveExternalQuality(double packetLossPct, DateTime now)
+    {
+        _unstableSamples.Enqueue((now, Math.Clamp(packetLossPct, 0, 100)));
+        while (_unstableSamples.Count > 0 && now - _unstableSamples.Peek().At > TimeSpan.FromMinutes(5))
+            _unstableSamples.Dequeue();
+
+        double averageLoss = _unstableSamples.Count == 0 ? 0 : _unstableSamples.Average(x => x.LossPct);
+        if (_unstableSamples.Count >= 3 && averageLoss >= 60)
+            _unstableSince ??= now;
+        else if (_unstableSamples.Count < 3 || averageLoss < 40)
+            _unstableSince = null;
+    }
+
+    /// <summary>افت شدید سیگنال باید مستقل از وضعیت تست اینترنت پایدار بماند</summary>
+    public void ObserveSignalQuality(bool poor, DateTime now)
+    {
+        if (poor) _signalPoorSince ??= now;
+        else _signalPoorSince = null;
+    }
+
+    private DateTime? ActiveTriggerSince()
+    {
+        DateTime? result = _outageSince;
+        if (_unstableSince is DateTime unstable && (result == null || unstable < result)) result = unstable;
+        if (_signalPoorSince is DateTime signal && (result == null || signal < result)) result = signal;
+        return result;
     }
 
     /// <summary>
@@ -257,20 +289,23 @@ public sealed class AutoRebootController
 
         if (!f.LocalOn) { ResetOutage(); return RebootBlockReason.LocalOff; }
         if (_pendingSince != null) return RebootBlockReason.PendingVerification;
-        if (_dnsSuspected) return RebootBlockReason.DnsOnlyFailure;
-        if (_ipPathAvailable) return RebootBlockReason.IpPathAvailable;
 
         if (!f.GatewayAlive)
         {
-            // بدون Gateway زنده، ریبوت بی‌معنی است (مشکل داخلی) — قطعی از نو شمرده می‌شود
             ResetOutage();
             return RebootBlockReason.GatewayDown;
         }
 
-        if (_outageSince == null) return RebootBlockReason.ExternalUp;
+        DateTime? triggerSince = ActiveTriggerSince();
+        if (triggerSince == null)
+        {
+            if (_dnsSuspected) return RebootBlockReason.DnsOnlyFailure;
+            if (_ipPathAvailable) return RebootBlockReason.IpPathAvailable;
+            return RebootBlockReason.ExternalUp;
+        }
 
         int threshold = Math.Clamp(f.ThresholdMinutes, 1, 60);
-        if ((now - _outageSince.Value).TotalMinutes < threshold)
+        if ((now - triggerSince.Value).TotalMinutes < threshold)
             return RebootBlockReason.BelowThreshold;
 
         int windowCount = CountInWindow(now);
@@ -291,7 +326,13 @@ public sealed class AutoRebootController
         return RebootBlockReason.Allow;
     }
 
-    private void ResetOutage() => _outageSince = null;
+    private void ResetOutage()
+    {
+        _outageSince = null;
+        _unstableSince = null;
+        _signalPoorSince = null;
+        _unstableSamples.Clear();
+    }
 
     // ───────────── ثبت تلاش ─────────────
 
@@ -353,8 +394,8 @@ public sealed class AutoRebootController
             LastOutcome = LastOutcome,
             LastNote = LastNote,
             AttemptsInWindow = CountInWindow(now),
-            OutageSince = _outageSince,
-            OutageMinutes = _outageSince == null ? -1 : Math.Max(0, (now - _outageSince.Value).TotalMinutes),
+            OutageSince = ActiveTriggerSince(),
+            OutageMinutes = ActiveTriggerSince() is DateTime trigger ? Math.Max(0, (now - trigger).TotalMinutes) : -1,
             ThresholdMinutes = Math.Clamp(thresholdMinutes, 1, 60),
             LastBlock = enabled ? LastBlock : RebootBlockReason.Disabled,
             NextAllowedAt = next

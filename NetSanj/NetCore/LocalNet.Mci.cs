@@ -98,6 +98,16 @@ public static partial class LocalNet
         }
     }
 
+    private static void InvalidateMciSession()
+    {
+        lock (MciLock)
+        {
+            _mci?.Dispose();
+            _mci = null;
+            _mciLastNote = "";
+        }
+    }
+
     // ─────────────────────────── HTTP ───────────────────────────
 
     private static HttpClient NewClient(CookieContainer jar, int timeoutMs)
@@ -1114,6 +1124,9 @@ public static partial class LocalNet
             return (RebootOutcome.NotSent, "آدرس مودم مجاز نیست — فقط نشانی خصوصی/محلی؛ فرمان ریبوت ارسال نشد");
 
         string preferredBase = httpsFirst ? $"https://{host}:443" : $"http://{host}:{port}";
+        // فرمان ریبوت نباید از نشست قدیمی و احتمالاً منقضی‌شده‌ی پایش استفاده کند.
+        // قفل موقت ورود ناموفق پاک نمی‌شود؛ فقط کوکی/توکن نشست قبلی دور ریخته می‌شود.
+        InvalidateMciSession();
         var ctx = await AcquireAsync(host, port, user, pass, timeoutMs, ct, preferredBase);
         if (ctx == null)
             return (RebootOutcome.NotSent, MciNote.Length > 0 ? MciNote : "نشست ورود مودم برقرار نشد");

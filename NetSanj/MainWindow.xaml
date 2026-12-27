@@ -805,7 +805,7 @@
                                 <CheckBox x:Name="AutoRebootCheck" Content="فعال‌سازی ریبوت خودکار هنگام قطعی اینترنت خارجی" Margin="0,10,0,0"/>
                                 <Grid Margin="0,8,0,0">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
-                                    <TextBlock x:Name="LblAutoRebootMinutes" Grid.Column="0" Text="مدت قطعی پیوسته قبل ریبوت(دقیقه):" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="LblAutoRebootMinutes" Grid.Column="0" Text="مدت پایداری اختلال یا افت کیفیت قبل ریبوت(دقیقه):" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
                                     <TextBox x:Name="AutoRebootMinutesBox" Grid.Column="1" Text="5" PreviewTextInput="ProxyPort_PreviewTextInput"/>
                                 </Grid>
                                 <Grid Margin="0,8,0,0">
@@ -820,7 +820,7 @@
                                 </Grid>
                                 <CheckBox x:Name="AutoRebootDryRunCheck" Content="حالت آزمایشی (Dry Run) — فقط گزارش تصمیم، بدون ارسال فرمان" Margin="0,10,0,0"/>
                                 <TextBlock x:Name="AutoRebootNote" Style="{StaticResource Muted}" Margin="0,6,0,0" TextWrapping="Wrap"
-                                           Text="فقط با قطع کامل تست‌های خارجی و پاسخ‌گویی Gateway. سقف‌ها و فاصله‌ها قابل تنظیم‌اند؛ فقط ریبوت نرم، بدون بازنشانی کارخانه."/>
+                                           Text="با قطع کامل اینترنت، ناپایداری شدید (Packet Loss) یا افت شدید و پایدار سیگنال LTE؛ Gateway باید پاسخ‌گو باشد. سقف‌ها و فاصله‌ها قابل تنظیم‌اند؛ فقط ریبوت نرم، بدون بازنشانی کارخانه."/>
                                 <TextBlock x:Name="LblAutoRebootStatusTitle" Style="{StaticResource Muted}" FontWeight="SemiBold" Margin="0,12,0,0" TextWrapping="Wrap"
                                            Text="وضعیت ریبوت خودکار"/>
                                 <TextBlock x:Name="AutoRebootStatus" Style="{StaticResource Muted}" Margin="0,4,0,0" TextWrapping="Wrap" Text=""/>

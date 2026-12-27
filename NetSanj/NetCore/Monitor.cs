@@ -278,6 +278,8 @@ public sealed class NetMonitor
             snap.Intl.DnsFailure = ipPathOpen == true && dnsResolves == false;
         }
         _reboot.ObserveExternal(allLost, dnsResolves, ipPathOpen, snap.Time);
+        _reboot.ObserveExternalQuality(snap.Intl.PacketLossPct, snap.Time);
+        _reboot.ObserveSignalQuality(IsSeverelyPoorLteSignal(snap.LteSignal, snap.Modem), snap.Time);
 
         // محدودیت‌های قابل تنظیم کاربر — پیش از هر تصمیم از تنظیمات خوانده می‌شوند
         // محدودیت‌ها از سه فیلد کاربر: «حداکثر 1 ریبوت در هر N ساعت» یعنی هم فاصله‌ی N ساعته و هم
@@ -325,7 +327,7 @@ public sealed class NetMonitor
         _lastLoggedRebootBlock = RebootBlockReason.Allow;
 
         string host = snap.Local!.GatewayIp;
-        Log?.Invoke($"اینترنت خارجی {threshold} دقیقه قطع و Gateway پاسخ‌گو است؛ ارسال فرمان ریبوت نرم مودم");
+        Log?.Invoke($"اختلال پایدار اینترنت یا افت شدید سیگنال به مدت {threshold} دقیقه؛ ارسال فرمان ریبوت نرم مودم");
         var (outcome, note) = await LocalNet.RebootMciAsync(host, Settings.GatewayHttpPort,
             Settings.ModemLoginUser, Settings.ModemLoginPass, Math.Clamp(Settings.TimeoutMs, 2500, 10000),
             Settings.ModemHttpsFirst, ct);
@@ -339,6 +341,18 @@ public sealed class NetMonitor
             RebootOutcome.Indeterminate => "ریبوت خودکار — نتیجه نامشخص: " + note + "؛ تا مشخص شدن وضعیت مودم فرمان تکراری نمی‌رود",
             _ => "ریبوت خودکار انجام نشد: " + note
         });
+    }
+
+    private static bool IsSeverelyPoorLteSignal(LinkSignal? signal, ModemStats? modem)
+    {
+        if (signal == null || modem is not { MciDetected: true, Readable: true }) return false;
+        if (modem.SignalLevel is >= 0 and <= 1) return true;
+        if (signal.SignalPct is >= 0 and <= 20) return true;
+
+        bool weakRsrp = !double.IsNaN(signal.Rsrp) && signal.Rsrp <= -115;
+        bool poorRsrq = !double.IsNaN(signal.Rsrq) && signal.Rsrq <= -17;
+        bool poorSinr = !double.IsNaN(signal.Sinr) && signal.Sinr <= -3;
+        return weakRsrp && (poorRsrq || poorSinr);
     }
 
     /// <summary>پایدارسازی تاریخچه و وضعیت ریبوت در settings.json تا با Restart برنامه دور زده نشود</summary>

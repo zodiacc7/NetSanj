@@ -405,7 +405,7 @@ public static class Lang
     public static string AutoRebootLastTry(DateTime t) => T($"آخرین تلاش: {t:yyyy-MM-dd HH:mm}", $"Last attempt: {t:yyyy-MM-dd HH:mm}");
     public static string AutoRebootAttempts(int n) => T($"ریبوت‌های ثبت‌شده در ۶ ساعت اخیر: {n}", $"Recorded reboots in the last 6 h: {n}");
     public static string AutoRebootOutage(double minutes, int threshold) =>
-        T($"مدت قطعی جاری: {minutes:0} دقیقه (آستانه: {threshold} دقیقه)", $"Current outage: {minutes:0} min (threshold: {threshold} min)");
+        T($"مدت اختلال یا افت کیفیت: {minutes:0} دقیقه (آستانه: {threshold} دقیقه)", $"Current disruption or quality drop: {minutes:0} min (threshold: {threshold} min)");
     public static string AutoRebootNext(TimeSpan inTime) =>
         T($"زودترین زمان ریبوت بعدی: پس از {Duration(inTime)}", $"Earliest next reboot: in {Duration(inTime)}");
     public static string RebootOutcomeText(RebootOutcome o) => o switch
