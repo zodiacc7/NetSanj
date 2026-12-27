@@ -191,11 +191,10 @@ public sealed class AutoRebootController
         while (_unstableSamples.Count > 0 && now - _unstableSamples.Peek().At > TimeSpan.FromMinutes(5))
             _unstableSamples.Dequeue();
 
-        if (_unstableSamples.Count < 3) return;
-        double averageLoss = _unstableSamples.Average(x => x.LossPct);
-        if (averageLoss >= 60)
+        double averageLoss = _unstableSamples.Count == 0 ? 0 : _unstableSamples.Average(x => x.LossPct);
+        if (_unstableSamples.Count >= 3 && averageLoss >= 60)
             _unstableSince ??= now;
-        else if (averageLoss < 40)
+        else if (_unstableSamples.Count < 3 || averageLoss < 40)
             _unstableSince = null;
     }
 
