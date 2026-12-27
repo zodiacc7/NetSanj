@@ -129,6 +129,9 @@ internal static class Program
         await Test("Policy: خرابی تأییدشده‌ی DNS ریبوت نمی‌کند (۳.۴)", PolicyDnsFailureBlocks);
         await Test("Policy: مسیر IP باز + DNS سالم → IpPathAvailable، نه خرابی DNS (۳.۴)", PolicyIpPathAvailableNoReboot);
         await Test("Policy: قطعی کوتاه‌تر از آستانه → BelowThreshold و با بازگشت صفر می‌شود", PolicyThreshold);
+        await Test("Policy: افت شدید سیگنال مستقل از قطعی اینترنت محرک ریبوت است", PolicySignalQualityTrigger);
+        await Test("Policy: افت شدید سیگنال با مسیر IP باز هم محرک ریبوت است", PolicySignalOverridesIpPath);
+        await Test("Policy: Packet Loss متناوب با میانگین متحرک تشخیص داده می‌شود", PolicyIntermittentLossTrigger);
         await Test("Policy: Gateway در دسترس نیست → ریبوت نمی‌شود", PolicyGatewayDownBlocks);
         await Test("Policy: مودم آماده/اطلاعات ورود نیست → ریبوت نمی‌شود", PolicyModemNotReadyBlocks);
         await Test("Policy: وقتی همه شرایط هست Allow می‌دهد", PolicyAllowWhenAllConditions);
@@ -2014,6 +2017,47 @@ internal static class Program
         Assert(r3 == RebootBlockReason.BelowThreshold, "new outage restarts the timer; got " + r3);
         var r4 = c.Evaluate(GoodFacts(threshold: 5), T0.AddMinutes(15));
         Assert(r4 == RebootBlockReason.Allow, "after 5 continuous minutes → Allow; got " + r4);
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicySignalQualityTrigger()
+    {
+        var c = new AutoRebootController();
+        c.ObserveSignalQuality(true, T0);
+        var r1 = c.Evaluate(GoodFacts(), T0.AddMinutes(4));
+        Assert(r1 == RebootBlockReason.BelowThreshold, "signal degradation must wait for the configured duration; got " + r1);
+        var r2 = c.Evaluate(GoodFacts(), T0.AddMinutes(5));
+        Assert(r2 == RebootBlockReason.Allow, "persistent severe signal loss must allow reboot; got " + r2);
+        c.ObserveSignalQuality(false, T0.AddMinutes(6));
+        var r3 = c.Evaluate(GoodFacts(), T0.AddMinutes(6));
+        Assert(r3 == RebootBlockReason.ExternalUp, "signal recovery must clear the trigger; got " + r3);
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicySignalOverridesIpPath()
+    {
+        var c = new AutoRebootController();
+        c.ObserveExternal(true, true, true, T0);
+        c.ObserveSignalQuality(true, T0);
+        var r = c.Evaluate(GoodFacts(), T0.AddMinutes(5));
+        Assert(r == RebootBlockReason.Allow, "severe signal quality must trigger even while IP path is reachable; got " + r);
+        return Task.CompletedTask;
+    }
+
+    private static Task PolicyIntermittentLossTrigger()
+    {
+        var c = new AutoRebootController();
+        c.ObserveExternalQuality(90, T0);
+        c.ObserveExternalQuality(0, T0.AddMinutes(1));
+        c.ObserveExternalQuality(90, T0.AddMinutes(2));
+        c.ObserveExternalQuality(90, T0.AddMinutes(3));
+        var r1 = c.Evaluate(GoodFacts(), T0.AddMinutes(7));
+        Assert(r1 == RebootBlockReason.Allow, "intermittent but sustained high packet loss must trigger; got " + r1);
+        c.ObserveExternalQuality(0, T0.AddMinutes(8));
+        c.ObserveExternalQuality(0, T0.AddMinutes(9));
+        c.ObserveExternalQuality(0, T0.AddMinutes(10));
+        var r2 = c.Evaluate(GoodFacts(), T0.AddMinutes(10));
+        Assert(r2 == RebootBlockReason.ExternalUp, "stable low loss must clear the trigger; got " + r2);
         return Task.CompletedTask;
     }
 
