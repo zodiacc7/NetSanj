@@ -117,7 +117,7 @@ public sealed class AutoRebootController
     private DateTime? _outageSince;
     private DateTime? _unstableSince;
     private DateTime? _signalPoorSince;
-    private readonly Queue<(DateTime At, int LossPct)> _unstableSamples = new();
+    private readonly Queue<(DateTime At, double LossPct)> _unstableSamples = new();
     private bool _dnsSuspected;
     private bool _ipPathAvailable;
 
@@ -185,7 +185,7 @@ public sealed class AutoRebootController
     }
 
     /// <summary>ثبت ناپایداری اینترنت با میانگین متحرک Loss برای تحمل وصل‌و‌قطع‌های کوتاه</summary>
-    public void ObserveExternalQuality(int packetLossPct, DateTime now)
+    public void ObserveExternalQuality(double packetLossPct, DateTime now)
     {
         _unstableSamples.Enqueue((now, Math.Clamp(packetLossPct, 0, 100)));
         while (_unstableSamples.Count > 0 && now - _unstableSamples.Peek().At > TimeSpan.FromMinutes(5))
