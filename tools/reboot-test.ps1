@@ -76,7 +76,7 @@ function UrlEnc([string]$s) { return [Net.WebUtility]::UrlEncode($s) }
 
 # درخواست HTTP با نشست مشترک — مثل هدرهای خود پنل مودم
 function Req {
-    param([string]$Method, [string]$Path, [string]$Body = $null,
+    param([string]$Method, [string]$Path, [string]$Body = '',
           [string]$Referer = '', [switch]$Xhr, [string]$Stok = '', [int]$TimeoutSec = 10)
     try {
         $p = @{
@@ -89,7 +89,8 @@ function Req {
         if ($Xhr)          { $h['X-Requested-With'] = 'XMLHttpRequest' }
         if ($Stok)         { $h['X-Stok'] = $Stok }
         if ($h.Count -gt 0) { $p.Headers = $h }
-        if ($null -ne $Body) { $p.Body = $Body; $p.ContentType = 'application/x-www-form-urlencoded' }
+        # فقط POST بدنه می‌گیرد؛ GET با بدنه در PS 5.1 خطای "content-body with this verb-type" می‌دهد
+        if (-not [string]::IsNullOrEmpty($Body)) { $p.Body = $Body; $p.ContentType = 'application/x-www-form-urlencoded' }
         $r = Invoke-WebRequest @p
         return @{ Ok = $true; Code = [int]$r.StatusCode; Body = [string]$r.Content; Err = '' }
     } catch {
@@ -113,11 +114,11 @@ function Login-Modem {
     OK 'توکن لاگین گرفته شد'
 
     $body = "Command=setUserCheck&input_URN=$(UrlEnc $User)&rand_PWD=$(UrlEnc $Pass)"
-    $chk = Req POST '/cgi-bin/login.cgi' $body $ref -Xhr
+    $chk = Req POST '/cgi-bin/login.cgi' $body $ref -Xhr -Stok $stok
     $state = Tag $chk.Body 'state'
     if ($state -eq '2') {
         INFO 'کاربر دیگری وارد است — logoutAllusers (مثل دکمهٔ Yes پنل)'
-        $null = Req POST '/cgi-bin/login.cgi' "Command=logoutAllusers&input_URN=$(UrlEnc $User)&rand_PWD=$(UrlEnc $Pass)" $ref -Xhr
+        $null = Req POST '/cgi-bin/login.cgi' "Command=logoutAllusers&input_URN=$(UrlEnc $User)&rand_PWD=$(UrlEnc $Pass)" $ref -Xhr -Stok $stok
         Start-Sleep -Milliseconds 1300
         $chk = Req POST '/cgi-bin/login.cgi' $body $ref -Xhr
         $state = Tag $chk.Body 'state'
@@ -126,7 +127,7 @@ function Login-Modem {
         BAD "ورود رد شد (state=$state) — رمز را چک کنید؛ بعد از ۳ خطا مودم ۳ دقیقه قفل می‌شود"
         return $false
     }
-    $null = Req POST '/cgi-bin/login.cgi' "Command=setLOGINvalue&input_URN=$(UrlEnc $User)&rand_PWD=$(UrlEnc $Pass)" $ref -Xhr
+    $null = Req POST '/cgi-bin/login.cgi' "Command=setLOGINvalue&input_URN=$(UrlEnc $User)&rand_PWD=$(UrlEnc $Pass)" $ref -Xhr -Stok $stok
     OK 'لاگین پذیرفته شد (کوکی session_id)'
     return $true
 }
