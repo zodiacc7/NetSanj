@@ -262,21 +262,49 @@ if ($cands.Count -gt 0) {
     INFO 'Nothing about reboot found in pages/JS - fallback: systemreboot.cgi / Command=Reset'
 }
 
-# Session stok for POSTs. The real HA6400 page embeds it as
-#   <meta name="stok" content="...">
-# and the web UI sends it as the X-Stok header on POST requests.
-# LT643-family firmware also exposes maintenance.cgi?Command=getSessinStok.
-function Find-Stok {
-    $s = ''
-    $ss = Req GET '/cgi-bin/maintenance.cgi?Command=getSessinStok' -Referer "$Base/overview.html"
-    if ($ss.Ok) { $s = Tag $ss.Body 'sess_stok' }
-    if ($s.Length -eq 0) {
-        foreach ($v in $found.Values) {
-            $m = [regex]::Match($v, '<meta\s+name="stok"\s+content="([0-9A-Fa-f]{16,})"', 'IgnoreCase')
-            if ($m.Success) { $s = $m.Groups[1].Value; break }
-        }
+# Session stok for POSTs - CONFIRMED from the modem's own JS (ajaxbasic.js):
+#   * every page embeds <meta name="stok" content="...">;
+#   * the token ROTATES: every AJAX response may carry a fresh <sess_stok> and
+#     the panel replaces its local token with it (RefreshCsrfStok);
+#   * the panel sends the CURRENT token as the X-Stok header on POSTs
+#     ("When stok exists, send it for preventing csrf").
+# A token captured minutes earlier comes back refused (login page). So the
+# token is fetched fresh immediately before sending, like the panel does.
+function Get-MetaStok {
+    # load system_reboot.html like the panel navigation does; its meta holds the current token
+    $r = Req GET '/system_reboot.html' -Referer "$Base/overview.html"
+    if ($r.Ok) {
+        [IO.File]::WriteAllText((Join-Path $DebugDir 'system_reboot-fresh.html'), $r.Body)
+        $m = [regex]::Match($r.Body, '<meta\s+name="stok"\s+content="([0-9A-Fa-f]{16,})"', 'IgnoreCase')
+        if ($m.Success) { return $m.Groups[1].Value }
     }
-    return $s
+    return ''
+}
+
+function Get-ApiStok {
+    # the panel's RefreshCsrfStok source: returns the current <sess_stok>
+    $r = Req GET '/cgi-bin/maintenance.cgi?Command=getSessinStok' -Referer "$Base/system_reboot.html" -Xhr
+    if ($r.Ok) {
+        [IO.File]::WriteAllText((Join-Path $DebugDir 'sessstok-response.txt'), $r.Body)
+        return (Tag $r.Body 'sess_stok')
+    }
+    return ''
+}
+
+function Send-RebootPost([string]$Cgi, [string]$Body, [string]$Stok) {
+    # exactly the panel's XHRPost_reboot: urlencoded body + X-Stok + session
+    # cookie + Referer - NO X-Requested-With (the panel's native XHR adds none)
+    $h = @{}
+    if ($Stok.Length -gt 0) { $h['X-Stok'] = $Stok }
+    $h['Referer'] = "$Base/system_reboot.html"
+    try {
+        $r = Invoke-WebRequest -Uri "$Base/cgi-bin/$Cgi" -Method POST -Body $Body `
+              -ContentType 'application/x-www-form-urlencoded' -Headers $h `
+              -UserAgent $UA -WebSession $Sess -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop
+        return @{ Ok = $true; Code = [int]$r.StatusCode; Body = [string]$r.Content; Err = '' }
+    } catch {
+        return @{ Ok = $false; Code = 0; Body = ''; Err = $_.Exception.Message }
+    }
 }
 
 # ---------------- 3) send the command (only with -Send) ----------------
@@ -319,26 +347,54 @@ if ($Send) {
     INFO ("Sending: POST /cgi-bin/$($sel.Cgi)  Command=$($sel.Cmd)")
     INFO ("Basis: " + $sel.Hint.Substring(0, [Math]::Min(140, $sel.Hint.Length)))
 
-    $stok = Find-Stok
-    if ($stok.Length -gt 0) {
-        $short = $stok.Substring(0, [Math]::Min(16, $stok.Length))
-        INFO ("Session stok found ($short...) - sent as X-Stok")
-    } else {
-        INFO 'No session stok found - sending without X-Stok'
-    }
-
     $cmdBody = 'Command=' + $sel.Cmd
     if ($sel.Cmd.Length -eq 0) { $cmdBody = 'Command=Reset' }
-    $res = Req POST "/cgi-bin/$($sel.Cgi)" $cmdBody "$Base/system_reboot.html" -Xhr -Stok $stok -TimeoutSec 15
 
-    if (-not $res.Ok) {
-        BAD ("No response (" + $res.Err + ") - if the connection dropped while sending, the command likely went through and the modem is rebooting")
-    } elseif (IsLogin $res.Body) {
-        BAD "The modem answered with the login page - session refused; the command probably did not run"
-    } else {
-        $snip = ($res.Body -replace '\s+', ' ').Trim()
-        if ($snip.Length -gt 180) { $snip = $snip.Substring(0, 180) }
-        OK ("HTTP $($res.Code) - response: $snip")
+    # fetch fresh tokens back-to-back with nothing in between - any other
+    # request would rotate the token again; the LAST-fetched one is current
+    $stokPage = Get-MetaStok
+    $stokApi = Get-ApiStok
+    $attempts = @()
+    if ($stokApi.Length -gt 0)  { $attempts += ,@('RefreshCsrfStok token (getSessinStok)', $stokApi) }
+    if ($stokPage.Length -gt 0) { $attempts += ,@('fresh page meta token (system_reboot.html)', $stokPage) }
+    $attempts += ,@('no token', '')
+
+    $res = $null
+    foreach ($a in $attempts) {
+        $sk = $a[1]
+        $short = if ($sk.Length -gt 0) { $sk.Substring(0, [Math]::Min(12, $sk.Length)) + '...' } else { '(none)' }
+        INFO ("Attempt with " + $a[0] + ": " + $short)
+        $res = Send-RebootPost $sel.Cgi $cmdBody $sk
+        if ($res.Body.Length -gt 0) {
+            [IO.File]::WriteAllText((Join-Path $DebugDir 'reboot-post-response.txt'), $res.Body)
+        }
+        if (-not $res.Ok) {
+            BAD ("No response (" + $res.Err + ") - if the connection dropped while sending, the command likely went through and the modem is rebooting")
+            break
+        }
+        if (IsLogin $res.Body) {
+            BAD 'Refused - the modem answered with the login page (stale/missing token); trying the next token source'
+            continue
+        }
+        OK ("HTTP $($res.Code) - request accepted")
+        break
+    }
+
+    if ($res -and $res.Ok -and -not (IsLogin $res.Body)) {
+        $errTag = Tag $res.Body 'Error'
+        $lanIp = Tag $res.Body 'lan_ip'
+        $httpPort = Tag $res.Body 'http_port'
+        if ($errTag.Length -gt 0) {
+            BAD ("The modem answered with an Error tag: $errTag")
+        } elseif ($lanIp.Length -gt 0 -or $httpPort.Length -gt 0) {
+            OK ("The modem ACCEPTED the reboot command (lan_ip=$lanIp http_port=$httpPort) - it should go down in a moment")
+        } else {
+            $snip = ($res.Body -replace '\s+', ' ').Trim()
+            if ($snip.Length -gt 180) { $snip = $snip.Substring(0, 180) }
+            OK ("HTTP $($res.Code) - response: $snip")
+        }
+    } elseif ($res -and $res.Ok -and (IsLogin $res.Body)) {
+        BAD 'Every token source was refused - send the netsanj-reboot-debug folder back; the token logic needs this evidence'
     }
     $sentCgi = $sel.Cgi
     $sentCmd = $cmdBody
