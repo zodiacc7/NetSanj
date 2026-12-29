@@ -42,8 +42,10 @@ public static partial class LocalNet
     /// <summary>
     /// سازوکار توکن نشست (X-Stok) در فریم‌ور MCI — گزارش بازبینی ۳.۱:
     ///   • Required — فریم‌ور endpoint توکن نشست دارد و توکن گرفته شد (خانواده‌ی LT643)؛ POSTها با X-Stok.
-    ///   • None     — فریم‌ور پاسخ داد ولی اصلاً توکن نشست نمی‌دهد (خانواده‌ی HA6400 — خودِ رابط وب مودم هم
-    ///                X-Stok ندارد و همه‌ی POSTهایش بدون آن می‌روند)؛ ارسال بدون X-Stok سازوکار مستند همین مدل است.
+    ///   • None     — endpoint توکن نشست پاسخ خالی می‌دهد (HA6400 واقعی: getSessinStok → sess_stok خالی)؛
+    ///                توکن CSRF این خانواده در <c>&lt;meta name="stok"&gt;</c> صفحات است و با هر پاسخ AJAX
+    ///                می‌چرخد — در زمان ریبوت، توکن تازه مستقیم از صفحهٔ system_reboot.html خوانده می‌شود
+    ///                (سازوکار تأییدشده روی دستگاه واقعی HA6400 fw 3.1.4 با tools/reboot-test.ps1).
     ///   • Unknown  — خطای ارتباطی هنگام دریافت توکن؛ سازوکار مدل «نامشخص» است و فرمان خطرناک ارسال نمی‌شود.
     /// </summary>
     public enum MciStokMode { Unknown, Required, None }
@@ -1077,7 +1079,7 @@ public static partial class LocalNet
 
         diag?.Add(true, "setLOGINvalue", "لاگین پذیرفته شد" + (sessStok.Length > 0
             ? " · توکن نشست هم آمد (سازوکار X-Stok)"
-            : stokMode == MciStokMode.None ? " · این فریم‌ور X-Stok برنگرداند (مدل در زمان ریبوت از systeminfo.cgi شناسایی می‌شود)" : " · وضعیت X-Stok نامشخص"));
+            : stokMode == MciStokMode.None ? " · توکن CSRF از meta صفحات خوانده می‌شود (در زمان ریبوت — سازوکار تأییدشدهٔ HA6400)" : " · وضعیت X-Stok نامشخص"));
 
         ctx = new MciContext
         {
@@ -1096,6 +1098,29 @@ public static partial class LocalNet
             _mciLastNote = "";
         }
         return ctx;
+    }
+
+    /// <summary>
+    /// توکن CSRF تازه از <c>&lt;meta name="stok"&gt;</c> صفحهٔ system_reboot.html — همان کاری که پنل
+    /// پیش از POST ریبوت می‌کند (XHRPost_reboot در ajaxbasic.js مودم). توکن با هر پاسخ AJAX می‌چرخد؛
+    /// فقط نسخه‌ای که همین لحظه لود شده معتبر است و توکن کهنه با صفحهٔ ورود رد می‌شود
+    /// (تأیید روی دستگاه واقعی HA6400 fw 3.1.4 — آپ‌تایم ۳۲۲۷s → ۲۹s بعد از ارسال).
+    /// </summary>
+    private static async Task<string> FetchFreshPageStokAsync(MciContext ctx, CancellationToken ct)
+    {
+        try
+        {
+            var page = await SendAsync(ctx.Http, HttpMethod.Get,
+                ctx.Base + "/system_reboot.html", null, "", ct,
+                referer: ctx.Base + "/overview.html");
+            if (!page.ok) return "";
+            var m = System.Text.RegularExpressions.Regex.Match(
+                page.body, "<meta\\s+name=\"stok\"\\s+content=\"([0-9A-Fa-f]{16,})\"",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase,
+                TimeSpan.FromMilliseconds(300));
+            return m.Success ? m.Groups[1].Value : "";
+        }
+        catch { return ""; }
     }
 
     /// <summary>
@@ -1154,11 +1179,18 @@ public static partial class LocalNet
                 familyNote = ctx.Model + " (خانواده‌ی LT643 — با X-Stok)";
                 break;
             case MciModelFamily.Ha6400:
-                // HA6400 (مدل HA6400): صریحاً شناسایی شد؛ این فریم‌ور X-Stok ندارد و همه‌ی POSTهایش
-                // بدون آن می‌روند — ارسال بدون X-Stok سازوکار مستند همین مدل است
-                stokToSend = "";
-                familyNote = ctx.Model + " (خانواده‌ی HA6400 — بدون X-Stok؛ سازوکار مستند همین مدل)";
+            {
+                // HA6400: سازوکار تأییدشده روی دستگاه واقعی (fw 3.1.4 — tools/reboot-test.ps1):
+                // توکن CSRF در <meta name="stok"> صفحات است و با هر پاسخ AJAX می‌چرخد؛ POST ریبوت
+                // فقط با توکنِ «همین لحظه» پذیرفته می‌شود و توکن کهنه با صفحهٔ ورود رد می‌شود.
+                // پس درست پیش از ارسال، system_reboot.html مثل خود پنل لود و توکنش خوانده می‌شود.
+                string freshStok = await FetchFreshPageStokAsync(ctx, ct);
+                stokToSend = freshStok;
+                familyNote = ctx.Model + (freshStok.Length > 0
+                    ? " (خانواده‌ی HA6400 — با توکن تازهٔ meta صفحه، همان XHRPost_reboot پنل)"
+                    : " (خانواده‌ی HA6400 — توکن صفحه در دسترس نبود؛ تلاش بدون X-Stok)");
                 break;
+            }
             default:
                 // مدل شناسایی نشد یا شناخته‌شده نیست — برای مدل تأییدنشده هیچ فرمان خطرناکی ارسال نمی‌شود
                 string detected = ctx.Model;   // پیش از Dispose ذخیره می‌شود (Dispose نشست را پاک می‌کند)
@@ -1182,9 +1214,11 @@ public static partial class LocalNet
                 "اتصال به مودم پیش از ارسال فرمان برقرار نشد؛ فرمان ریبوت ارسال نشد (قطعی یا ریبوت در جریان)");
         }
 
+        // دقیقاً مثل XHRPost_reboot پنل: بدنهٔ urlencoded + هدر X-Stok + کوکی نشست + Referer صفحهٔ
+        // system_reboot.html — بدون X-Requested-With (XHR بومی پنل چنین هدری نمی‌فرستد؛ تأیید روی دستگاه)
         var result = await SendAsync(ctx.Http, HttpMethod.Post,
             ctx.Base + "/cgi-bin/systemreboot.cgi", "Command=Reset", stokToSend, ct,
-            referer: ctx.Base + "/system_reboot.html", xhr: true);
+            referer: ctx.Base + "/system_reboot.html", xhr: false);
 
         RebootOutcome outcome;
         string note;
@@ -1210,8 +1244,29 @@ public static partial class LocalNet
         else if (result.code is >= 200 and < 300)
         {
             // ایراد ۳: فقط 2xx «موفق» است — کدهای 3xx (ازجمله Redirect دنبال‌نشده‌ی غیرهم‌مبدأ) موفقیت حساب نمی‌شوند
-            outcome = RebootOutcome.Succeeded;
-            note = "فرمان Command=Reset به " + familyNote + " ارسال و پاسخ موفق دریافت شد؛ قطع ارتباط مودم طبیعی است";
+            // پاسخ موفق واقعی ریبوت HA6400 (شواهد دستگاه):
+            //   <webservice><http_port>…</http_port><https_port>…</https_port><lan_ip>…</lan_ip></webservice>
+            string errTag = MciValue(result.body, "Error");
+            string lanIp = MciValue(result.body, "lan_ip");
+            string httpPort = MciValue(result.body, "http_port");
+            if (errTag.Length > 0)
+            {
+                outcome = RebootOutcome.Rejected;
+                note = "مودم فرمان ریبوت را با برچسب خطا رد کرد («" + errTag + "»)؛ ریبوت انجام نشد";
+            }
+            else if (lanIp.Length > 0 || httpPort.Length > 0)
+            {
+                outcome = RebootOutcome.Succeeded;
+                note = "مودم فرمان ریبوت را پذیرفت (" + familyNote +
+                       (lanIp.Length > 0 ? " · lan_ip=" + lanIp : "") +
+                       (httpPort.Length > 0 ? " · http_port=" + httpPort : "") +
+                       ")؛ قطع ارتباط مودم طی چند ثانیه طبیعی است";
+            }
+            else
+            {
+                outcome = RebootOutcome.Succeeded;
+                note = "فرمان Command=Reset به " + familyNote + " ارسال و پاسخ موفق دریافت شد؛ قطع ارتباط مودم طبیعی است";
+            }
         }
         else
         {
