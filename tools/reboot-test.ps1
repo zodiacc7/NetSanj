@@ -1,20 +1,24 @@
-﻿<#
-NetSanj — ابزار مستقل تست ریبوت مودم MCI (HA6400 / LT643)
-===========================================================
-این اسکریپت بخشی از برنامه نیست؛ فقط برای پیدا کردن و تست «فرمان واقعی ریبوت» است.
+# NetSanj - standalone MCI modem reboot tester (HA6400 / LT643)
+# This tool is NOT part of the app. It only finds and tests the REAL reboot command
+# on the modem's own web interface.
+#
+# Step 1 (default): login + discover the reboot endpoint from the modem's pages/JS. Nothing is sent.
+# Step 2 (-Send):   send the discovered reboot command.
+# Step 3 (-Watch):  wait for the modem to go down and come back, then confirm via uptime reset.
+#
+# Usage (in PowerShell, in the same folder as this file):
+#   powershell -ExecutionPolicy Bypass -File .\reboot-test.ps1 -Pass "panel-password"
+#   powershell -ExecutionPolicy Bypass -File .\reboot-test.ps1 -Pass "panel-password" -Send
+#   powershell -ExecutionPolicy Bypass -File .\reboot-test.ps1 -Pass "panel-password" -Send -Watch
+#
+# Optional: -Https (if the panel is served over https), -ModemHost 192.168.1.1, -User admin
+#
+# Evidence (pages, JS, API map, reboot hints) is saved to .\netsanj-reboot-debug
+# Send that folder + the console output back so the verified command can go into the app.
+#
+# NOTE: this file is intentionally pure ASCII with CRLF line endings so that no
+# editor/transfer/encoding step can break PowerShell parsing.
 
-مرحلهٔ ۱ (پیش‌فرض): فقط ورود + کشف endpoint ریبوت از صفحات/JS خود مودم — هیچ فرمانی ارسال نمی‌شود.
-مرحلهٔ ۲ (-Send):   فرمان ریبوت کشف‌شده را می‌فرستد.
-مرحلهٔ ۳ (-Watch):  بعد از ارسال، انتظار برای پایین/برگشت مودم و تأیید با ریست شدن آپ‌تایم.
-
-نمونه اجرا (در PowerShell، در همان پوشهٔ فایل):
-  powershell -ExecutionPolicy Bypass -File .\reboot-test.ps1 -Pass "رمزپنل"
-  powershell -ExecutionPolicy Bypass -File .\reboot-test.ps1 -Pass "رمزپنل" -Send
-  powershell -ExecutionPolicy Bypass -File .\reboot-test.ps1 -Pass "رمزپنل" -Send -Watch
-
-شواهد (صفحات، JS، نقشهٔ API، سرنخ‌های ریبوت) در پوشهٔ netsanj-reboot-debug ذخیره می‌شوند —
-برای ادامهٔ کار، همان پوشه را (یا خروجی کنسول را) بفرستید.
-#>
 param(
     [string]$ModemHost = "192.168.1.1",
     [int]$Port = 80,
@@ -29,7 +33,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-# گواهی HTTPS مودم self-signed است — فقط برای همین اتصال محلی می‌پذیریم
+# The modem's https certificate is self-signed - accept it for this local connection only
 [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
 
 $Scheme = 'http'
@@ -39,17 +43,17 @@ $UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:130.0) Gecko/20100101 Firefo
 $DebugDir = Join-Path (Get-Location) 'netsanj-reboot-debug'
 if (-not (Test-Path $DebugDir)) { New-Item -ItemType Directory -Path $DebugDir | Out-Null }
 
-function OK([string]$m)   { Write-Host ("  ✓ " + $m) -ForegroundColor Green }
-function BAD([string]$m)  { Write-Host ("  ✗ " + $m) -ForegroundColor Yellow }
-function INFO([string]$m) { Write-Host ("  · " + $m) -ForegroundColor Gray }
+function OK([string]$m)      { Write-Host ("  [OK] " + $m) -ForegroundColor Green }
+function BAD([string]$m)     { Write-Host ("  [!!] " + $m) -ForegroundColor Yellow }
+function INFO([string]$m)    { Write-Host ("  --  " + $m) -ForegroundColor Gray }
 function SECTION([string]$m) { Write-Host ""; Write-Host $m -ForegroundColor Cyan }
 
-# صفحهٔ ورود این فریم‌ور: فرم ندارد؛ نشانه‌ها getLoginStok + rand_PWD هستند
+# The login page of this firmware has no form; its markers are getLoginStok + rand_PWD
 function IsLogin([string]$Html) {
     return ($Html -match 'getLoginStok') -and ($Html -match 'rand_PWD')
 }
 
-# مقدار یک تگ از پاسخ‌های XML مودم (&#45; و… هم decode می‌شود)
+# Read one tag value from the modem's XML responses (also decodes HTML entities)
 function Tag([string]$Xml, [string]$Name) {
     if ([string]::IsNullOrEmpty($Xml)) { return '' }
     $m = [regex]::Match($Xml, "<$Name(?:\s[^>]*)?>\s*([^<]*?)\s*</$Name>", 'IgnoreCase')
@@ -57,13 +61,13 @@ function Tag([string]$Xml, [string]$Name) {
     return ''
 }
 
-# رشتهٔ آپ‌تایم ("5 hours, 35 mins, 44 secs") → ثانیه
+# Uptime string ("5 hours, 35 mins, 44 secs") -> seconds
 function UpSec([string]$u) {
-    # فرمت "2d 03:14:09" (بعضی فریم‌ورها)
+    # some firmwares use "2d 03:14:09"
     if ($u -match '(\d+)\s*d\s+(\d+):(\d+):(\d+)') {
         return ([int]$Matches[1] * 86400 + [int]$Matches[2] * 3600 + [int]$Matches[3] * 60 + [int]$Matches[4])
     }
-    # فرمت "5 hours, 35 mins, 44 secs" (HA6400)
+    # HA6400 style: "5 hours, 35 mins, 44 secs"
     $d = 0; $h = 0; $m = 0; $s = 0
     if ($u -match '(\d+)\s*day')  { $d = [int]$Matches[1] }
     if ($u -match '(\d+)\s*hour') { $h = [int]$Matches[1] }
@@ -74,7 +78,7 @@ function UpSec([string]$u) {
 
 function UrlEnc([string]$s) { return [Net.WebUtility]::UrlEncode($s) }
 
-# درخواست HTTP با نشست مشترک — مثل هدرهای خود پنل مودم
+# HTTP request with the shared session - same headers the modem panel itself sends
 function Req {
     param([string]$Method, [string]$Path, [string]$Body = '',
           [string]$Referer = '', [switch]$Xhr, [string]$Stok = '', [int]$TimeoutSec = 10)
@@ -89,7 +93,8 @@ function Req {
         if ($Xhr)          { $h['X-Requested-With'] = 'XMLHttpRequest' }
         if ($Stok)         { $h['X-Stok'] = $Stok }
         if ($h.Count -gt 0) { $p.Headers = $h }
-        # فقط POST بدنه می‌گیرد؛ GET با بدنه در PS 5.1 خطای "content-body with this verb-type" می‌دهد
+        # only POST carries a body; a body on GET makes PS 5.1 fail with
+        # "Cannot send a content-body with this verb-type"
         if (-not [string]::IsNullOrEmpty($Body)) { $p.Body = $Body; $p.ContentType = 'application/x-www-form-urlencoded' }
         $r = Invoke-WebRequest @p
         return @{ Ok = $true; Code = [int]$r.StatusCode; Body = [string]$r.Content; Err = '' }
@@ -100,39 +105,39 @@ function Req {
     }
 }
 
-# جریان کامل لاگین — همان کاری که مرورگر پنل می‌کند
+# Full login flow - exactly what the panel's JS does
 function Login-Modem {
     $ref = "$Base/Login.html"
     $null = Req GET '/cgi-bin/login.cgi?Command=getLoginInit' -Referer $ref -Xhr
     $stokRes = Req GET '/cgi-bin/login.cgi?Command=getLoginStok' -Referer $ref -Xhr
     $stok = Tag $stokRes.Body 'login_stok'
     if ($stok.Length -eq 0) {
-        BAD ("توکن لاگین نیامد (HTTP $($stokRes.Code)) — " +
-            $(if ($stokRes.Body -and (IsLogin $stokRes.Body)) { 'پاسخ = صفحهٔ ورود؛ مودم درخواست را نشناخت' } else { $stokRes.Err }))
+        BAD ("Login token missing (HTTP $($stokRes.Code)) - " +
+            $(if ($stokRes.Body -and (IsLogin $stokRes.Body)) { 'the modem answered with the login page' } else { $stokRes.Err }))
         return $false
     }
-    OK 'توکن لاگین گرفته شد'
+    OK 'Login token received'
 
     $body = "Command=setUserCheck&input_URN=$(UrlEnc $User)&rand_PWD=$(UrlEnc $Pass)"
     $chk = Req POST '/cgi-bin/login.cgi' $body $ref -Xhr -Stok $stok
     $state = Tag $chk.Body 'state'
     if ($state -eq '2') {
-        INFO 'کاربر دیگری وارد است — logoutAllusers (مثل دکمهٔ Yes پنل)'
+        INFO 'Another user is logged in - sending logoutAllusers (like the panel Yes button)'
         $null = Req POST '/cgi-bin/login.cgi' "Command=logoutAllusers&input_URN=$(UrlEnc $User)&rand_PWD=$(UrlEnc $Pass)" $ref -Xhr -Stok $stok
         Start-Sleep -Milliseconds 1300
-        $chk = Req POST '/cgi-bin/login.cgi' $body $ref -Xhr
+        $chk = Req POST '/cgi-bin/login.cgi' $body $ref -Xhr -Stok $stok
         $state = Tag $chk.Body 'state'
     }
     if ($state -ne '1') {
-        BAD "ورود رد شد (state=$state) — رمز را چک کنید؛ بعد از ۳ خطا مودم ۳ دقیقه قفل می‌شود"
+        BAD "Login refused (state=$state) - check the password; after 3 wrong tries the modem locks for 3 minutes"
         return $false
     }
     $null = Req POST '/cgi-bin/login.cgi' "Command=setLOGINvalue&input_URN=$(UrlEnc $User)&rand_PWD=$(UrlEnc $Pass)" $ref -Xhr -Stok $stok
-    OK 'لاگین پذیرفته شد (کوکی session_id)'
+    OK 'Login accepted (session_id cookie)'
     return $true
 }
 
-# مدل/فرم‌ور/آپ‌تایم از systeminfo
+# Model / firmware / uptime from systeminfo
 function Read-SysInfo {
     $si = (Req GET '/cgi-bin/systeminfo.cgi?Command=GetSetting' -Referer "$Base/overview.html").Body
     return @{
@@ -143,26 +148,26 @@ function Read-SysInfo {
     }
 }
 
-# ─────────────────────────── ۱) ورود ───────────────────────────
-SECTION "۱) ورود به مودم $Base"
+# ------------------------- 1) login -------------------------
+SECTION "Step 1) Login to the modem at $Base"
 try {
     $r0 = Invoke-WebRequest -Uri "$Base/" -Method GET -TimeoutSec 10 -UseBasicParsing `
             -UserAgent $UA -SessionVariable Sess -ErrorAction Stop
-    INFO ("صفحهٔ ورود: HTTP " + [int]$r0.StatusCode + " · " + ([string]$r0.Content).Length + " بایت")
+    INFO ("Login page: HTTP " + [int]$r0.StatusCode + " - " + ([string]$r0.Content).Length + " bytes")
 } catch {
-    BAD ("صفحهٔ ورود باز نشد: " + $_.Exception.Message + " — به وای‌فای/کابل همان مودم وصل هستید؟")
+    BAD ("Login page unreachable: " + $_.Exception.Message + " - are you connected to this modem's WiFi/cable?")
     exit 1
 }
-if (-not (IsLogin ([string]$r0.Content))) { INFO 'صفحهٔ اول نشانهٔ ورود JS نداشت — ادامه می‌دهیم' }
+if (-not (IsLogin ([string]$r0.Content))) { INFO 'First page has no JS login markers - continuing anyway' }
 if (-not (Login-Modem)) { exit 1 }
 
 $si = Read-SysInfo
-if ($si.Model.Length -gt 0) { OK ("مدل: $($si.Model) · فرم‌ور: $($si.Fw)") }
-else { BAD 'systeminfo.cgi پاسخ مدل نداد' }
-INFO ("آپ‌تایم فعلی مودم: $($si.Uptime)")
+if ($si.Model.Length -gt 0) { OK ("Model: $($si.Model) - firmware: $($si.Fw)") }
+else { BAD 'systeminfo.cgi returned no model' }
+INFO ("Current modem uptime: $($si.Uptime)")
 
-# ─────────────── ۲) کشف endpoint ریبوت از صفحات و JS خود مودم ───────────────
-SECTION "۲) کشف فرمان ریبوت — فقط خواندن، هیچ فرمانی ارسال نمی‌شود"
+# ---------------- 2) discover the reboot endpoint from the modem's own pages and JS ----------------
+SECTION "Step 2) Discover the reboot command - read only, nothing is sent"
 $pageList = '/system_reboot.html', '/reboot.html', '/html/reboot.html', '/system.html',
             '/maintenance.html', '/index.html', '/overview.html', '/status.html'
 $found = @{}
@@ -174,14 +179,14 @@ foreach ($pg in $pageList) {
         $found[$pg] = $res.Body
         $name = $pg.Trim('/').Replace('/', '_')
         [IO.File]::WriteAllText((Join-Path $DebugDir ($name + '.html')), $res.Body)
-        INFO ("$pg → ذخیره شد ($($res.Body.Length) بایت)")
+        INFO ("$pg -> saved ($($res.Body.Length) bytes)")
         foreach ($mm in [regex]::Matches($res.Body, '(?:src|href)="([^"]+\.js[^"]*)"', 'IgnoreCase')) {
             $jsRefs.Add($mm.Groups[1].Value)
         }
     }
 }
 
-# اسکریپت‌های API مودم (cpe_api.js و…) — نقشهٔ کامل فرمان‌ها اینجاست
+# The modem's API scripts (cpe_api.js and friends) hold the full command map
 foreach ($j in ($jsRefs | Sort-Object -Unique | Select-Object -First 12)) {
     $jp = '/' + ($j -replace '^/', '')
     $res = Req GET $jp -Referer "$Base/overview.html"
@@ -189,15 +194,15 @@ foreach ($j in ($jsRefs | Sort-Object -Unique | Select-Object -First 12)) {
         $found[$jp] = $res.Body
         $name = ($jp.Trim('/')) -replace '[/\\]', '_'
         [IO.File]::WriteAllText((Join-Path $DebugDir $name), $res.Body)
-        INFO ("$jp → ذخیره شد ($($res.Body.Length) بایت)")
+        INFO ("$jp -> saved ($($res.Body.Length) bytes)")
     }
 }
 
 if ($found.Count -eq 0) {
-    BAD 'هیچ صفحه‌ای بعد از لاگین خوانده نشد — نشست شاید رد شد؛ خروجی کنسول را بفرستید'
+    BAD 'No page could be read after login - the session may have been refused; send the console output'
 }
 
-# نقشهٔ API: همهٔ .cgiها و همهٔ Command=ها در صفحات و JS
+# API map: every .cgi and every Command= seen in pages and JS
 $allText = (($found.Values) -join "`n")
 [IO.File]::WriteAllText((Join-Path $DebugDir 'all-fetched.txt'), $allText)
 
@@ -207,15 +212,15 @@ $commands = [regex]::Matches($allText, 'Command=([A-Za-z0-9_]+)') |
     ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
 ($cgiNames | ForEach-Object { "CGI: $_" }) + ($commands | ForEach-Object { "CMD: $_" }) |
     Out-File (Join-Path $DebugDir 'api-map.txt') -Encoding UTF8
-if ($commands.Count -gt 0) { INFO ("فرمان‌های دیده‌شده: " + ($commands -join ', ')) }
+if ($commands.Count -gt 0) { INFO ("Commands seen: " + ($commands -join ', ')) }
 
-# سرنخ‌های ریبوت: متن اطراف هر کلمهٔ reboot/restart/reset
+# Reboot hints: the text around every reboot/restart/reset word
 $hints = [regex]::Matches($allText, '(?is).{0,70}(reboot|restart|reset).{0,90}') |
     ForEach-Object { ($_.Value -replace '\s+', ' ').Trim() } |
     Sort-Object -Unique | Select-Object -First 40
 $hints | Out-File (Join-Path $DebugDir 'reboot-hints.txt') -Encoding UTF8
 
-# کاندیداها خط‌به‌خط: هر خطی که واژهٔ ریبوت دارد + نام .cgi + Command= (با کمک خط همسایه)
+# Line-based candidates: every line mentioning reboot + the .cgi name + Command= (with neighbor-line fallback)
 $cands = New-Object System.Collections.Generic.List[object]
 $seenKeys = New-Object System.Collections.Generic.List[string]
 $lines = $allText -split "`n"
@@ -228,7 +233,7 @@ for ($i = 0; $i -lt $lines.Count; $i++) {
     if ($cm.Success) { $cgi = $cm.Groups[1].Value }
     $cmdName = ''
     if ($km.Success) { $cmdName = $km.Groups[1].Value }
-    # اگر فقط یکی بود، خط قبلی/بعدی را هم ببین (JS گاهی دو خطی است)
+    # if only one of the two was found, check the previous/next line (JS is sometimes split over lines)
     if ($cgi.Length -eq 0 -and $i -gt 0) {
         $cm2 = [regex]::Match($lines[$i - 1], '([A-Za-z0-9_\-]+\.cgi)')
         if ($cm2.Success) { $cgi = $cm2.Groups[1].Value }
@@ -248,31 +253,47 @@ for ($i = 0; $i -lt $lines.Count; $i++) {
 }
 
 if ($cands.Count -gt 0) {
-    OK ("فرمان‌های محتمل ریبوت که در خود مودم پیدا شد:")
+    OK ("Likely reboot commands found in the modem's own pages/JS:")
     foreach ($c in ($cands | Select-Object -First 8)) {
-        Write-Host ("    • POST /cgi-bin/$($c.Cgi)  Command=$($c.Cmd)") -ForegroundColor White
-        Write-Host ("        از: " + $c.Hint.Substring(0, [Math]::Min(120, $c.Hint.Length))) -ForegroundColor DarkGray
+        Write-Host ("    * POST /cgi-bin/$($c.Cgi)  Command=$($c.Cmd)") -ForegroundColor White
+        Write-Host ("        from: " + $c.Hint.Substring(0, [Math]::Min(120, $c.Hint.Length))) -ForegroundColor DarkGray
     }
 } else {
-    INFO 'در صفحات/JS چیزی دربارهٔ ریبوت پیدا نشد — fallback: systemreboot.cgi / Command=Reset'
+    INFO 'Nothing about reboot found in pages/JS - fallback: systemreboot.cgi / Command=Reset'
 }
 
-# ─────────────── ۳) ارسال فرمان (فقط با -Send) ───────────────
+# Session stok for POSTs. The real HA6400 page embeds it as
+#   <meta name="stok" content="...">
+# and the web UI sends it as the X-Stok header on POST requests.
+# LT643-family firmware also exposes maintenance.cgi?Command=getSessinStok.
+function Find-Stok {
+    $s = ''
+    $ss = Req GET '/cgi-bin/maintenance.cgi?Command=getSessinStok' -Referer "$Base/overview.html"
+    if ($ss.Ok) { $s = Tag $ss.Body 'sess_stok' }
+    if ($s.Length -eq 0) {
+        foreach ($v in $found.Values) {
+            $m = [regex]::Match($v, '<meta\s+name="stok"\s+content="([0-9A-Fa-f]{16,})"', 'IgnoreCase')
+            if ($m.Success) { $s = $m.Groups[1].Value; break }
+        }
+    }
+    return $s
+}
+
+# ---------------- 3) send the command (only with -Send) ----------------
 $sentCgi = ''
 $sentCmd = ''
 if ($Send) {
-    SECTION "۳) ارسال فرمان ریبوت"
-    # ⚠️ ایمنی: فرمان‌های بازنشانی کارخانه/محو تنظیمات هرگز انتخاب نمی‌شوند؛ login.cgi هم هرگز
+    SECTION "Step 3) Send the reboot command"
+    # safety: factory-reset/restore-style commands are never selected; login.cgi is never selected
     $safe = $cands |
         Where-Object {
             ($_.Cgi -match 'reboot|restart|reset' -or $_.Cmd -match 'reboot|restart|reset') -and
             $_.Cgi -notmatch 'login' -and
             $_.Cmd -notmatch '(?i)factory|restore|wipe|default|cfg|config|backup'
         }
-    # انتخاب (فقط از کاندیداهای امن) — login.cgi و فرمان‌های بازنشانی کارخانه هرگز
+    # pick (only from safe candidates)
     $sel = $null
     if ($safe.Count -gt 0) {
-        # انتخاب: اول cgi با نام reboot/restart، بعد فرمان reboot، بعد reset
         $sel = $safe |
             Sort-Object -Property @{Expression = {
                 if ($_.Cgi -match 'reboot|restart') { 0 }
@@ -282,28 +303,28 @@ if ($Send) {
             }} | Select-Object -First 1
     }
     if ($null -ne $sel -and $sel.Cmd -match '(?i)factory|restore|wipe|default') {
-        BAD 'فرمان انتخابی شبیه بازنشانی کارخانه است — ارسال نمی‌شود'
+        BAD 'The picked command looks like a factory reset - refusing to send it'
         $sel = $null
     }
     if ($null -eq $sel) {
         if ($cands.Count -eq 0) {
-            # هیچ کاندیدایی از کشف نیامد — fallback امن (همان سازوکار مستند LT643)
-            $sel = [pscustomobject]@{ Cgi = 'systemreboot.cgi'; Cmd = 'Reset'; Hint = 'پیش‌فرض برنامه (سازوکار مستند LT643)' }
-            INFO 'کاندیدای کشف‌شده نبود — از fallback استفاده می‌شود'
+            # nothing discovered at all - safe fallback (the documented LT643 mechanism)
+            $sel = [pscustomobject]@{ Cgi = 'systemreboot.cgi'; Cmd = 'Reset'; Hint = 'app default (documented LT643 mechanism)' }
+            INFO 'No candidates discovered - using the safe fallback'
         } else {
-            # کاندیدا بود ولی همگی رد شدند (مثلاً فقط FactoryReset) — عمداً چیزی نمی‌فرستیم
-            BAD 'هیچ فرمان امن ریبوتی انتخاب نشد — ارسال انجام نمی‌شود؛ فایل‌های netsanj-reboot-debug را بفرستید'
+            BAD 'No safe reboot command could be picked - sending NOTHING; send the netsanj-reboot-debug folder back'
             exit 1
         }
     }
-    INFO ("ارسال: POST /cgi-bin/$($sel.Cgi)  Command=$($sel.Cmd)")
-    INFO ("مبنا: " + $sel.Hint.Substring(0, [Math]::Min(140, $sel.Hint.Length)))
+    INFO ("Sending: POST /cgi-bin/$($sel.Cgi)  Command=$($sel.Cmd)")
+    INFO ("Basis: " + $sel.Hint.Substring(0, [Math]::Min(140, $sel.Hint.Length)))
 
-    $stok = ''
-    if ($si.Model -match 'EG3013|LT643') {
-        # LT643: POSTها توکن نشست می‌خواهند
-        $stok = Tag ((Req GET '/cgi-bin/maintenance.cgi?Command=getSessinStok' -Referer "$Base/overview.html").Body) 'sess_stok'
-        if ($stok.Length -gt 0) { INFO 'توکن X-Stok برای LT643 گرفته شد' }
+    $stok = Find-Stok
+    if ($stok.Length -gt 0) {
+        $short = $stok.Substring(0, [Math]::Min(16, $stok.Length))
+        INFO ("Session stok found ($short...) - sent as X-Stok")
+    } else {
+        INFO 'No session stok found - sending without X-Stok'
     }
 
     $cmdBody = 'Command=' + $sel.Cmd
@@ -311,25 +332,25 @@ if ($Send) {
     $res = Req POST "/cgi-bin/$($sel.Cgi)" $cmdBody "$Base/system_reboot.html" -Xhr -Stok $stok -TimeoutSec 15
 
     if (-not $res.Ok) {
-        BAD ("بدون پاسخ (" + $res.Err + ") — اگر اتصال هنگام ارسال قطع شد، فرمان احتمالاً رفته و مودم در حال ریبوت است")
+        BAD ("No response (" + $res.Err + ") - if the connection dropped while sending, the command likely went through and the modem is rebooting")
     } elseif (IsLogin $res.Body) {
-        BAD "پاسخ = صفحهٔ ورود — نشست رد شد؛ فرمان احتمالاً اجرا نشد"
+        BAD "The modem answered with the login page - session refused; the command probably did not run"
     } else {
         $snip = ($res.Body -replace '\s+', ' ').Trim()
         if ($snip.Length -gt 180) { $snip = $snip.Substring(0, 180) }
-        OK ("HTTP $($res.Code) — پاسخ: $snip")
+        OK ("HTTP $($res.Code) - response: $snip")
     }
     $sentCgi = $sel.Cgi
     $sentCmd = $cmdBody
 }
 else {
-    SECTION "۳) حالت Dry Run — فرمانی ارسال نشد"
-    INFO ('برای ارسال واقعی: powershell -ExecutionPolicy Bypass -File .\reboot-test.ps1 -Pass "…" -Send')
+    SECTION "Step 3) Dry run - nothing was sent"
+    INFO 'To send for real: powershell -ExecutionPolicy Bypass -File .\reboot-test.ps1 -Pass "..." -Send'
 }
 
-# ─────────────── ۴) تأیید با پایین/برگشت مودم و آپ‌تایم ───────────────
+# ---------------- 4) confirm via modem down/up and uptime ----------------
 if ($Send -and $Watch) {
-    SECTION "۴) انتظار برای ریبوت مودم (حداکثر $WatchMinutes دقیقه)"
+    SECTION "Step 4) Waiting for the modem to reboot (up to $WatchMinutes minutes)"
     $deadline = (Get-Date).AddMinutes($WatchMinutes)
     $start = Get-Date
     $firstDown = $null
@@ -338,39 +359,39 @@ if ($Send -and $Watch) {
         Start-Sleep -Seconds 5
         $r = Req GET '/' -TimeoutSec 3
         if (-not $r.Ok) {
-            if ($null -eq $firstDown) { $firstDown = Get-Date; INFO 'مودم پایین رفت… (در حال ریبوت)' }
+            if ($null -eq $firstDown) { $firstDown = Get-Date; INFO 'Modem went down... (rebooting)' }
         } elseif ($null -ne $firstDown) {
             $cameBack = Get-Date
-            OK ("مودم بعد از " + [int](($cameBack - $firstDown).TotalSeconds) + " ثانیه برگشت — این خودش تأیید ریبوت است")
+            OK ("Modem came back after " + [int](($cameBack - $firstDown).TotalSeconds) + " seconds - that alone confirms the reboot")
             break
         } elseif (((Get-Date) - $start).TotalSeconds -gt 90) {
-            BAD 'بعد از ۹۰ ثانیه مودم پایین نرفت — فرمان احتمالاً اجرا نشده'
+            BAD 'The modem did not go down within 90 seconds - the command probably did not run'
             break
         }
     }
 
     if ($null -ne $cameBack) {
-        INFO 'بررسی نهایی: لاگین دوباره و آپ‌تایم تازه'
+        INFO 'Final check: login again and compare uptime'
         if (Login-Modem) {
             $si2 = Read-SysInfo
-            INFO ("آپ‌تایم بعد از ریبوت: $($si2.Uptime)")
+            INFO ("Uptime after reboot: $($si2.Uptime)")
             if ($si2.Sec -lt $si.Sec) {
-                OK "ریبوت ۱۰۰٪ تأیید شد — آپ‌تایم ریست شده ($($si.Sec)s → $($si2.Sec)s)"
+                OK "Reboot 100% confirmed - uptime was reset ($($si.Sec)s -> $($si2.Sec)s)"
             } else {
-                INFO 'آپ‌تایم تازه کوچک‌تر نشد — ولی پایین/برگشت مودم خودش نشانهٔ ریبوت است'
+                INFO 'Fresh uptime is not smaller - but the down/up cycle itself already proves the reboot'
             }
         }
     } elseif ($null -eq $firstDown) {
-        BAD ('مودم پایین نرفت. فرمان ارسالی جواب نداد: ' + $sentCgi + ' / ' + $sentCmd)
-        INFO 'پوشهٔ netsanj-reboot-debug را بفرستید — endpoint درست را از روی سرنخ‌ها پیدا می‌کنیم'
+        BAD ('The modem never went down. The sent command did not work: ' + $sentCgi + ' / ' + $sentCmd)
+        INFO 'Send the netsanj-reboot-debug folder - we will find the right endpoint from the hints'
     } else {
-        BAD 'مودم پایین رفت ولی تا پایان مهلت برنگشت — چند دقیقه بعد خودتان چک کنید (ریبوت معمولاً ۱-۳ دقیقه است)'
+        BAD 'The modem went down but did not come back before the deadline - check again in a few minutes (a reboot usually takes 1-3 minutes)'
     }
 }
 
-# ─────────────── جمع‌بندی ───────────────
-SECTION "جمع‌بندی"
-INFO ("مدل: $($si.Model) · فرم‌ور: $($si.Fw)")
-if ($sentCgi.Length -gt 0) { INFO ("فرمان تست‌شده: POST /cgi-bin/$sentCgi · $sentCmd") }
-INFO ("فایل‌های شواهد: " + $DebugDir)
-INFO 'برای ادامه: همین خروجی کنسول + پوشهٔ netsanj-reboot-debug را بفرستید (api-map.txt و reboot-hints.txt مهم‌ترین‌اند)'
+# ---------------- summary ----------------
+SECTION "Summary"
+INFO ("Model: $($si.Model) - firmware: $($si.Fw)")
+if ($sentCgi.Length -gt 0) { INFO ("Tested command: POST /cgi-bin/$sentCgi - $sentCmd") }
+INFO ("Evidence files: " + $DebugDir)
+INFO 'Next step: send this console output + the netsanj-reboot-debug folder (api-map.txt and reboot-hints.txt matter most)'
