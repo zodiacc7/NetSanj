@@ -101,7 +101,8 @@ internal static class Program
         await Test("Reboot: پاسخ HTTP ناموفق → Rejected", RebootSendError);
         await Test("Reboot: صفحه‌ی ورود به‌جای پاسخ → نشست منقضی، Rejected", RebootSendLoginPage);
         await Test("Reboot: هرگز RestoreDefault فرستاده نمی‌شود", RebootNeverFactoryReset);
-        await Test("Reboot: HA6400 شناسایی‌شده بدون X-Stok — ریبوت با سازوکار مستند خودش (ایراد ۱)", RebootHa6400WithoutStokOk);
+        await Test("Reboot: HA6400 — توکن تازهٔ meta صفحه (سازوکار تأییدشده روی دستگاه واقعی)", RebootHa6400FreshPageStokOk);
+        await Test("Reboot: HA6400 بدون meta توکن → مودم با صفحهٔ ورود رد می‌کند (هرگز Succeeded نیست)", RebootHa6400NoPageMetaRefused);
         await Test("Reboot: ورود موفق بدون X-Stok با مدل ناشناخته → HA6400 تفسیر نمی‌شود؛ ارسال نمی‌شود (ایراد ۱)", RebootUnknownModelNotSent);
         await Test("Reboot: LT640 با X-Stok → ارسال با X-Stok (ایراد ۱)", RebootLt643WithStokOk);
         await Test("Reboot: LT643 بدون X-Stok (خطای دریافت توکن) → ارسال نمی‌شود (ایراد ۱)", RebootStokMechanismUnknownNotSent);
@@ -1419,26 +1420,51 @@ internal static class Program
         finally { LocalNet.ResetMci(); }
     }
 
-    private static async Task RebootHa6400WithoutStokOk()
+    private static async Task RebootHa6400FreshPageStokOk()
     {
-        // ایراد ۱: HA6400 «شناسایی‌شده» از systeminfo (product_model=HA6400) — ریبوت بدون X-Stok ارسال می‌شود
+        // سازوکار تأییدشده روی دستگاه واقعی HA6400 (fw 3.1.4 — tools/reboot-test.ps1، آپ‌تایم ۳۲۲۷s → ۲۹s):
+        // توکن CSRF در <meta name="stok"> صفحات است و می‌چرخد؛ POST ریبوت فقط با توکن تازه پذیرفته می‌شود.
+        // شبیه‌ساز فقط با PageMetaStok (نه توکن لاگین STOK123456 و نه SESS789) قبول می‌کند،
+        // پس موفقیتِ تست یعنی درایور دقیقاً توکن تازهٔ صفحه را فرستاده است.
         await using var sim = new MciSimServer { HasSessionStok = false, ModelName = "HA6400" };
         LocalNet.ResetMci();
         try
         {
             var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
             Assert(outcome == RebootOutcome.Succeeded,
-                "HA6400 identified via systeminfo must accept reboot without X-Stok; got " + outcome + " (" + note + ")");
+                "HA6400 reboot with the fresh page-meta token must succeed; got " + outcome + " (" + note + ")");
             Assert(note.Contains("HA6400"), "note must name the identified model: " + note);
+            Assert(note.Contains("lan_ip=192.168.1.1"), "acceptance evidence (lan_ip) must be in the note: " + note);
             Assert(sim.RebootCommands == 1, "exactly one reboot command expected; got " + sim.RebootCommands);
             lock (sim.Log)
             {
                 Assert(sim.Log.Any(l => l.Contains("systeminfo.cgi")), "model must be read from systeminfo.cgi");
-                Assert(sim.Log.Any(l => l.Contains("systemreboot.cgi") && l.Contains("Command=Reset")),
-                    "reboot body must be Command=Reset");
-                Assert(sim.Log.Any(l => l.Contains("xstok=False")), "reboot for HA6400 family must NOT carry X-Stok");
+                int pageIdx = sim.Log.FindIndex(l => l.Contains("GET /system_reboot.html"));
+                int postIdx = sim.Log.FindIndex(l => l.Contains("systemreboot.cgi") && l.Contains("Command=Reset"));
+                Assert(pageIdx >= 0, "driver must load system_reboot.html to pick a fresh token");
+                Assert(postIdx > pageIdx, "token fetch must happen immediately before the reboot POST");
+                Assert(sim.Log.Skip(pageIdx + 1).Take(postIdx - pageIdx - 1).All(l => !l.Contains("systemreboot.cgi")),
+                    "no reboot request may happen between token fetch and POST");
+                Assert(sim.Log.Any(l => l.Contains("xstok=True val=" + MciSimServer.PageMetaStok)),
+                    "reboot POST must carry the CURRENT page-meta token as X-Stok");
                 Assert(sim.Log.All(l => !l.Contains("RestoreDefault")), "factory reset must NEVER be sent");
             }
+        }
+        finally { LocalNet.ResetMci(); }
+    }
+
+    private static async Task RebootHa6400NoPageMetaRefused()
+    {
+        // اگر صفحهٔ ریبوت بدون meta stok بود، درایور بدون X-Stok می‌فرستد و مودم (مثل دستگاه واقعی)
+        // با صفحهٔ ورود رد می‌کند → Rejected؛ هرگز Succeeded حساب نمی‌شود
+        await using var sim = new MciSimServer { HasSessionStok = false, ModelName = "HA6400", ServePageMeta = false };
+        LocalNet.ResetMci();
+        try
+        {
+            var (outcome, note) = await LocalNet.RebootMciAsync("127.0.0.1", sim.Port, "admin", "secretpass", 3000, false);
+            Assert(outcome == RebootOutcome.Rejected,
+                "reboot without any usable token must be refused by the modem; got " + outcome + " (" + note + ")");
+            Assert(sim.RebootCommands == 1, "the refused attempt still reached the modem once; got " + sim.RebootCommands);
         }
         finally { LocalNet.ResetMci(); }
     }
@@ -2307,6 +2333,7 @@ internal static class Program
         public bool FailSysInfo;        // systeminfo.cgi صفحه‌ی ورود می‌دهد → مدل شناسایی نمی‌شود
         public string ModelName = "HA6400";   // مدل گزارش‌شده در systeminfo.cgi (product_model واقعی)
         public bool StopListenerAfterSysInfo; // بعد از پاسخ systeminfo شنونده بسته می‌شود (گزارش ۳.۳ — قطع پیش از ارسال)
+        public bool ServePageMeta = true;     // GET /system_reboot.html → صفحهٔ واقعی با <meta name="stok"> (رفتار HA6400)
         public SimRebootMode RebootMode = SimRebootMode.Ok;
         public int RebootCommands;      // تعداد فرمان‌های systemreboot دریافت‌شده
         private int _stateTwoSeen;
@@ -2402,21 +2429,31 @@ internal static class Program
             if (path.Contains("maintenance.cgi", StringComparison.Ordinal))
             {
                 if (FailSessinStok) return null;   // اتصال بدون پاسخ بسته می‌شود — خطای ارتباطی
-                // LT643: maintenance.cgi?Command=getSessinStok → توکن X-Stok برای POSTها؛ HA6400 این endpoint را ندارد
+                // LT643: maintenance.cgi?Command=getSessinStok → توکن X-Stok برای POSTها
                 if (HasSessionStok && path.Contains("Command=getSessinStok", StringComparison.Ordinal))
                     return Xml("<xml><sess_stok>SESS789</sess_stok></xml>");
+                // HA6400 واقعی (شواهد دستگاه): همین endpoint با sess_stok خالی جواب می‌دهد —
+                // توکن این خانواده از meta صفحات می‌آید نه از این endpoint
+                if (path.Contains("Command=getSessinStok", StringComparison.Ordinal))
+                    return Xml("<xml><sessinfo><sess_stok></sess_stok></sessinfo></xml>");
                 return LoginPage();
-            }   // HA6400 این endpoint را ندارد — درایور باید بی‌خیالش شود
+            }   // HA6400 توکنش را نه از این endpoint بلکه از meta صفحات می‌گیرد
 
             if (!hasSession) return LoginPage();
 
             if (method == "POST" && path.Contains("systemreboot.cgi", StringComparison.Ordinal))
             {
                 RebootCommands++;
-                lock (Log) Log.Add("xstok=" + head.Contains("X-Stok", StringComparison.OrdinalIgnoreCase));
+                string stok = HeaderVal(head, "X-Stok");
+                lock (Log) Log.Add("xstok=" + (stok.Length > 0 ? "True val=" + stok : "False"));
+                // رفتار واقعی HA6400 (تأیید روی دستگاه): POST ریبوت فقط با توکنِ جاری پذیرفته می‌شود؛
+                // توکن غلط/کهنه/ناموجود → صفحهٔ ورود (web server catch-all)
+                bool stokOk = stok == PageMetaStok || (HasSessionStok && stok == "SESS789");
+                if (!stokOk) return LoginPage();
                 return RebootMode switch
                 {
-                    SimRebootMode.Ok => Xml("<xml><reboot><state>1</state></reboot></xml>"),
+                    // پاسخ موفق واقعی ریبوت HA6400 (شواهد دستگاه): lan_ip + http_port
+                    SimRebootMode.Ok => Xml("<xml><webservice><http_port>80</http_port><https_port>443</https_port><lan_ip>192.168.1.1</lan_ip></webservice></xml>"),
                     SimRebootMode.Error500 => Resp("<xml><error>busy</error></xml>", code: "500 Internal Server Error"),
                     SimRebootMode.Login => LoginPage(),
                     // Redirect هم‌مبدأ: به همان میزبان برمی‌گردد و در نهایت موفق می‌شود
@@ -2431,6 +2468,8 @@ internal static class Program
                 return Xml("<xml><reboot><state>1</state></reboot></xml>");
             if (method == "GET")
             {
+                if (path.Contains("system_reboot.html", StringComparison.Ordinal))
+                    return Resp(ServePageMeta ? RebootPageHtml : RebootPageNoMetaHtml, "text/html");
                 if (path.Contains("wirelessstatus.cgi", StringComparison.Ordinal)) return Xml(WirelessXml);
                 if (path.Contains("systeminfo.cgi", StringComparison.Ordinal))
                 {
@@ -2450,6 +2489,35 @@ internal static class Program
                 // net_statistics.cgi عمداً پیاده نشده — مثل مودم واقعی به catch-all می‌افتد
             }
             return LoginPage();
+        }
+
+        // توکن meta صفحهٔ system_reboot.html — مدل رفتار واقعی HA6400: توکن با هر لود/پاسخ می‌چرخد و
+        // POST ریبوت فقط با همین مقدارِ جاری پذیرفته می‌شود (شواهد tools/reboot-test.ps1 روی دستگاه)
+        public const string PageMetaStok = "A1B2C3D4E5F60718293A4B5C6D7E8F90";
+
+        public const string RebootPageHtml =
+            "<html><head><meta name=\"page\" content=\"system_reboot\" />" +
+            "<meta name=\"stok\" content=\"" + PageMetaStok + "\" />" +
+            "<title>4G LTE WiFi Router</title></head>" +
+            "<body onload=\"initialize();\"><h2>System Reboot</h2>" +
+            "<script>function initializeReset(){ var param = \"Command=\"; param+= \"Reset\"; " +
+            "XHRPost_reboot(restore_defaultHandle2, \"./cgi-bin/systemreboot.cgi\", param, true); }</script>" +
+            "</body></html>";
+
+        public const string RebootPageNoMetaHtml =
+            "<html><head><meta name=\"page\" content=\"system_reboot\" />" +
+            "<meta name=\"stok\" content=\"\" />" +
+            "<title>4G LTE WiFi Router</title></head><body><h2>System Reboot</h2></body></html>";
+
+        private static string HeaderVal(string head, string name)
+        {
+            foreach (var line in head.Split("\r\n"))
+            {
+                int c = line.IndexOf(':');
+                if (c > 0 && line[..c].Trim().Equals(name, StringComparison.OrdinalIgnoreCase))
+                    return line[(c + 1)..].Trim();
+            }
+            return "";
         }
 
         // صفحهٔ ورود واقعی (نسخهٔ خلاصه‌شده اما با همهٔ نشانه‌ها: عنوان، اسکریپت‌ها، فیلدها، JS لاگین)
